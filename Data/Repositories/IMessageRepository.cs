@@ -17,5 +17,9 @@ namespace RelayChat.Web.Data.Repositories
         List<Message> GetFlagged();
         /// <summary>Clears the IsFlagged flag without deleting the message (dismiss action).</summary>
         void ClearFlag(int messageId);
+        /// <summary>Flags a message for moderation review.</summary>
+        void Flag(int messageId);
+        /// <summary>Edits the body of an existing message and records a MessageEdit history row.</summary>
+        void Edit(int messageId, string newBody);
     }
 }

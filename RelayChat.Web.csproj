@@ -151,6 +151,7 @@
     <Compile Include="Models\PinnedMessage.cs" />
     <Compile Include="Models\ChannelInvite.cs" />
     <Compile Include="Models\AuditLog.cs" />
+    <Compile Include="Models\PasswordResetToken.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Register.aspx.cs">
       <DependentUpon>Register.aspx</DependentUpon>
@@ -165,6 +166,22 @@
     <Compile Include="Services\AdminService.cs" />
     <Compile Include="Services\IPasswordHasher.cs" />
     <Compile Include="Services\Pbkdf2PasswordHasher.cs" />
+    <Compile Include="ResetPassword.aspx.cs">
+      <DependentUpon>ResetPassword.aspx</DependentUpon>
+      <SubType>ASPXCodeBehind</SubType>
+    </Compile>
+    <Compile Include="ResetPassword.aspx.designer.cs">
+      <DependentUpon>ResetPassword.aspx</DependentUpon>
+    </Compile>
+    <Compile Include="FileUploadHandler.ashx.cs">
+      <DependentUpon>FileUploadHandler.ashx</DependentUpon>
+    </Compile>
+    <Compile Include="FileServeHandler.ashx.cs">
+      <DependentUpon>FileServeHandler.ashx</DependentUpon>
+    </Compile>
+    <Compile Include="PresenceHandler.ashx.cs">
+      <DependentUpon>PresenceHandler.ashx</DependentUpon>
+    </Compile>
   </ItemGroup>
   <ItemGroup>
     <Content Include="Content\css\site.css" />
@@ -182,6 +199,10 @@
     <Content Include="Web.Release.config">
       <DependentUpon>Web.config</DependentUpon>
     </Content>
+    <Content Include="ResetPassword.aspx" />
+    <Content Include="FileUploadHandler.ashx" />
+    <Content Include="FileServeHandler.ashx" />
+    <Content Include="PresenceHandler.ashx" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />

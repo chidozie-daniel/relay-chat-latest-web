@@ -157,6 +157,12 @@
                         CommandName="ToggleSuspend"
                         CommandArgument='<%# Eval("UserId") %>'
                         Text='<%# (bool)Eval("IsSuspended") ? "Reactivate" : "Suspend" %>' />
+                    <asp:Button ID="btnPromote" runat="server" CssClass="btn-ghost"
+                        style="padding:.3rem .7rem;font-size:.74rem;"
+                        CommandName="Promote"
+                        CommandArgument='<%# Eval("UserId") %>'
+                        Text='<%# Eval("Role").ToString() == "Administrator" ? "Demote" : "Promote" %>'
+                        Visible='<%# (int)Eval("UserId") != CurrentUser.UserId %>' />
                   </td>
                 </tr>
               </ItemTemplate>

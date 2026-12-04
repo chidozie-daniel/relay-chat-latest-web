@@ -30,6 +30,11 @@ namespace RelayChat.Web
                 db.Database.Initialize(false);
 
             RouteConfig.RegisterRoutes(RouteTable.Routes);
+
+            // Ensure the uploads directory exists
+            string uploadDir = Server.MapPath("~/App_Data/Uploads");
+            if (!System.IO.Directory.Exists(uploadDir))
+                System.IO.Directory.CreateDirectory(uploadDir);
         }
     }
 }

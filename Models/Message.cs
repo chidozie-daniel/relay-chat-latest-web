@@ -55,6 +55,9 @@ namespace RelayChat.Web.Models
         /// <summary>When the message was flagged for review.</summary>
         public DateTime? FlaggedAt { get; set; }
 
+        /// <summary>True after the sender has edited the message at least once.</summary>
+        public bool IsEdited { get; set; }
+
         /// <summary>Returns display-safe body text, replacing deleted messages.</summary>
         public string GetDisplayBody()
         {

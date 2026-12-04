@@ -95,5 +95,40 @@ namespace RelayChat.Web.Data.Repositories
                 }
             }
         }
+
+        public void Flag(int messageId)
+        {
+            using (var db = new RelayChatDbContext())
+            {
+                var msg = db.Messages.Find(messageId);
+                if (msg != null && !msg.IsFlagged)
+                {
+                    msg.IsFlagged = true;
+                    msg.FlaggedAt = System.DateTime.UtcNow;
+                    db.SaveChanges();
+                }
+            }
+        }
+
+        public void Edit(int messageId, string newBody)
+        {
+            using (var db = new RelayChatDbContext())
+            {
+                var msg = db.Messages.Find(messageId);
+                if (msg == null || msg.IsDeleted) return;
+
+                // Record history
+                db.MessageEdits.Add(new MessageEdit
+                {
+                    MessageId    = messageId,
+                    PreviousBody = msg.Body,
+                    EditedAt     = System.DateTime.UtcNow
+                });
+
+                msg.Body     = newBody.Trim();
+                msg.IsEdited = true;
+                db.SaveChanges();
+            }
+        }
     }
 }

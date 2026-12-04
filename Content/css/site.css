@@ -671,3 +671,55 @@ body.hide-receipts .msg-read-tick { display: none; }
 .rail-section-label .chev { transition: transform .15s; }
 .rail-section.collapsed .rail-section-label .chev { transform: rotate(0deg); }
 .rail-section:not(.collapsed) .rail-section-label .chev { transform: rotate(90deg); }
+
+/* ==========================================================================
+   NEW FEATURE STYLES — added in feature implementation pass
+   ========================================================================== */
+
+/* "(edited)" label inline after message text */
+.msg-edited-label {
+    font-size: .66rem;
+    color: var(--ash-400);
+    font-style: italic;
+    margin-left: .4rem;
+    white-space: nowrap;
+}
+.msg-row.own .msg-edited-label { color: rgba(255,255,255,.55); }
+
+/* Danger / destructive quick-action button (block user) */
+.danger-action {
+    display: flex; flex-direction: column; align-items: center; gap: .3rem;
+    padding: .55rem .9rem; border-radius: 12px;
+    background: var(--danger-100); border: none; flex: 1; cursor: pointer;
+    color: var(--danger);
+}
+.danger-action:hover { background: #fbd8dc; }
+.danger-action span { font-size: .66rem; font-weight: 700; font-family: var(--font-display); color: var(--danger); }
+.danger-action svg { stroke: var(--danger); }
+
+/* Pinned message row in info panel */
+.pinned-row {
+    padding: .6rem .2rem;
+    border-bottom: 1px solid var(--line-soft);
+}
+.pinned-row:last-child { border-bottom: none; }
+
+/* File upload progress bar (inside composer) */
+#uploadProgress {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    height: 3px;
+    background: var(--paper-100);
+    border-radius: 0 0 var(--r-lg) var(--r-lg);
+    overflow: hidden;
+    z-index: 2;
+}
+#uploadProgressBar {
+    height: 100%; width: 0;
+    background: linear-gradient(90deg, var(--signal-500), var(--pulse-400));
+    transition: width .2s ease;
+}
+
+/* Attachment image inside a bubble */
+.img-attachment { flex-direction: column; align-items: flex-start; padding: .4rem; }
+.img-attachment img { border-radius: 10px; display: block; max-width: 280px; max-height: 200px; }
