@@ -25,6 +25,7 @@ namespace RelayChat.Web.Data
         public DbSet<PinnedMessage> PinnedMessages { get; set; }
         public DbSet<ChannelInvite> ChannelInvites { get; set; }
         public DbSet<AuditLog> AuditLogs { get; set; }
+        public DbSet<PasswordResetToken> PasswordResetTokens { get; set; }
 
         protected override void OnModelCreating(DbModelBuilder modelBuilder)
         {
@@ -188,6 +189,13 @@ namespace RelayChat.Web.Data
                 .WithMany()
                 .HasForeignKey(al => al.ActorUserId)
                 .WillCascadeOnDelete(false);
+
+            // PasswordResetToken → User: cascade delete
+            modelBuilder.Entity<PasswordResetToken>()
+                .HasRequired(t => t.User)
+                .WithMany()
+                .HasForeignKey(t => t.UserId)
+                .WillCascadeOnDelete(true);
         }
     }
 }

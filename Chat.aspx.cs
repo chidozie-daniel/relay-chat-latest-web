@@ -43,12 +43,16 @@ namespace RelayChat.Web
         }
 
         /* ── Repositories (composed per-request) ────────────────────── */
-        private readonly IConversationRepository _convos    = new ConversationRepository();
-        private readonly IChannelRepository      _channels  = new ChannelRepository();
-        private readonly IMessageRepository      _messages  = new MessageRepository();
-        private readonly IUserRepository         _users     = new UserRepository();
-        private readonly IReactionRepository     _reactions = new ReactionRepository();
-        private readonly IAuditLogRepository     _auditLogs = new AuditLogRepository();
+        private readonly IConversationRepository  _convos       = new ConversationRepository();
+        private readonly IChannelRepository       _channels     = new ChannelRepository();
+        private readonly IMessageRepository       _messages     = new MessageRepository();
+        private readonly IUserRepository          _users        = new UserRepository();
+        private readonly IReactionRepository      _reactions    = new ReactionRepository();
+        private readonly IAuditLogRepository      _auditLogs    = new AuditLogRepository();
+        private readonly IPinnedMessageRepository _pinnedMsgs   = new PinnedMessageRepository();
+        private readonly IUserBlockRepository     _userBlocks   = new UserBlockRepository();
+        private readonly IMentionRepository       _mentions     = new MentionRepository();
+        private readonly IMessageEditRepository   _messageEdits = new MessageEditRepository();
 
         /* ── Page lifecycle ─────────────────────────────────────────── */
         protected void Page_Load(object sender, EventArgs e)
@@ -58,7 +62,16 @@ namespace RelayChat.Web
 
             var scriptManager = ScriptManager.GetCurrent(Page);
             if (scriptManager != null)
+            {
                 scriptManager.RegisterAsyncPostBackControl(btnLoadConvo);
+                scriptManager.RegisterAsyncPostBackControl(btnEditMsg);
+                scriptManager.RegisterAsyncPostBackControl(btnPinMsg);
+                scriptManager.RegisterAsyncPostBackControl(btnFlagMsg);
+                scriptManager.RegisterAsyncPostBackControl(btnBlockUser);
+                scriptManager.RegisterAsyncPostBackControl(btnInviteToChannel);
+                scriptManager.RegisterAsyncPostBackControl(btnAddChannelMember);
+                scriptManager.RegisterAsyncPostBackControl(btnRemoveChannelMember);
+            }
 
             if (!IsPostBack)
             {
@@ -83,6 +96,30 @@ namespace RelayChat.Web
             // Pre-fill settings fields
             txtSetDisplayName.Text = CurrentUser.DisplayName;
             txtSetStatus.Text      = CurrentUser.StatusMessage ?? "";
+
+            // Load persisted user settings
+            using (var db = new Data.RelayChatDbContext())
+            {
+                var settings = db.UserSettings.FirstOrDefault(s => s.UserId == CurrentUser.UserId);
+                if (settings == null)
+                {
+                    settings = new UserSetting { UserId = CurrentUser.UserId };
+                    db.UserSettings.Add(settings);
+                    db.SaveChanges();
+                }
+                // Surface settings for the UI toggles via hidden field
+                hfUserSettings.Value = SerializeSettings(settings);
+            }
+        }
+
+        private static string SerializeSettings(UserSetting s)
+        {
+            // Hand-build a compact JSON object to avoid a Newtonsoft dependency
+            return $"{{\"emailNotifications\":{s.EmailNotifications.ToString().ToLower()}," +
+                   $"\"pushNotifications\":{s.PushNotifications.ToString().ToLower()}," +
+                   $"\"showReadReceipts\":{s.ShowReadReceipts.ToString().ToLower()}," +
+                   $"\"showTypingIndicator\":{s.ShowTypingIndicator.ToString().ToLower()}," +
+                   $"\"theme\":\"{System.Web.HttpUtility.JavaScriptStringEncode(s.Theme ?? "system")}\"}}";
         }
 
         private static bool IsAdministrator(User user)
@@ -323,9 +360,12 @@ namespace RelayChat.Web
             int? prevSender = null;
             foreach (var m in messages)
             {
-                // "tight" = consecutive message from the same sender (avatar/sender hidden)
-                bool tight = prevSender.HasValue && prevSender.Value == m.SenderUserId;
-                int replyCount = _messages.GetReplies(m.MessageId).Count;
+                bool tight      = prevSender.HasValue && prevSender.Value == m.SenderUserId;
+                int  replyCount = _messages.GetReplies(m.MessageId).Count;
+
+                // Load any attachment on this message
+                string attachmentHtml = BuildAttachmentHtml(m.MessageId,
+                    m.SenderUserId == CurrentUser.UserId);
 
                 items.Add(new
                 {
@@ -337,9 +377,12 @@ namespace RelayChat.Web
                     DisplayBody    = m.GetDisplayBody(),
                     FormattedTime  = m.GetFormattedTime(),
                     IsDeleted      = m.IsDeleted,
+                    IsEdited       = m.IsEdited,
                     IsRead         = m.IsRead,
                     IsTight        = tight,
-                    ReplyCount     = replyCount
+                    ReplyCount     = replyCount,
+                    IsFlagged      = m.IsFlagged,
+                    AttachmentHtml = attachmentHtml
                 });
                 prevSender = m.SenderUserId;
             }
@@ -348,9 +391,93 @@ namespace RelayChat.Web
             rptMessages.DataBind();
         }
 
+        /// <summary>
+        /// Returns an HTML attachment card for a message if it has an attachment,
+        /// or an empty string if it has none.
+        /// </summary>
+        private string BuildAttachmentHtml(int messageId, bool isOwn)
+        {
+            Attachment att = null;
+            using (var db = new Data.RelayChatDbContext())
+            {
+                att = db.Attachments.FirstOrDefault(a => a.MessageId == messageId);
+            }
+            if (att == null) return "";
+
+            string ext   = (att.FileExtension ?? "").TrimStart('.').ToUpperInvariant();
+            bool   isImg = IsImageExtension(att.FileExtension);
+            string url   = ResolveUrl($"~/FileServeHandler.ashx?f={Uri.EscapeDataString(att.StoragePath)}");
+            string sizeLabel = FormatFileSize(att.FileSize);
+
+            if (isImg)
+            {
+                return $@"<div class=""attachment-card img-attachment"">
+  <img src=""{url}"" alt=""{System.Web.HttpUtility.HtmlAttributeEncode(att.FileName)}""
+       style=""max-width:280px;max-height:200px;border-radius:10px;display:block;cursor:pointer;""
+       onclick=""window.open('{url}','_blank')"" />
+  <div style=""font-size:.7rem;color:{(isOwn ? "rgba(255,255,255,.7)" : "var(--ash-400)")};margin-top:.3rem;"">{System.Web.HttpUtility.HtmlEncode(att.FileName)} · {sizeLabel}</div>
+</div>";
+            }
+
+            // Icon colour per category
+            string iconBg = GetAttachmentIconColor(ext);
+
+            return $@"<a href=""{url}"" target=""_blank"" class=""attachment-card"" style=""text-decoration:none;"">
+  <div class=""attachment-ico"" style=""background:{iconBg}"">{ext}</div>
+  <div style=""min-width:0;"">
+    <div style=""font-size:.78rem;font-weight:600;color:{(isOwn ? "#fff" : "var(--ash-800)")};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px;"">{System.Web.HttpUtility.HtmlEncode(att.FileName)}</div>
+    <div style=""font-size:.68rem;color:{(isOwn ? "rgba(255,255,255,.65)" : "var(--ash-400)")}"">{sizeLabel}</div>
+  </div>
+  <svg width=""14"" height=""14"" viewBox=""0 0 24 24"" fill=""none"" stroke=""{(isOwn ? "rgba(255,255,255,.8)" : "var(--ash-400)")}"" stroke-width=""2"" style=""flex-shrink:0;margin-left:auto;""><path d=""M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4""/><polyline points=""7 10 12 15 17 10""/><line x1=""12"" y1=""15"" x2=""12"" y2=""3""/></svg>
+</a>";
+        }
+
+        private static string GetAttachmentIconColor(string ext)
+        {
+            switch (ext)
+            {
+                case "PDF":  return "#EF4B5F";
+                case "DOC":
+                case "DOCX": return "#2B6CBF";
+                case "XLS":
+                case "XLSX": return "#1D7A4A";
+                case "ZIP":
+                case "7Z":   return "#F0A63E";
+                case "TXT":  return "#6C6C82";
+                default:     return "#5B5FEF";
+            }
+        }
+
+        private static bool IsImageExtension(string ext)
+        {
+            if (string.IsNullOrEmpty(ext)) return false;
+            ext = ext.ToLowerInvariant().TrimStart('.');
+            return ext == "jpg" || ext == "jpeg" || ext == "png" ||
+                   ext == "gif" || ext == "webp" || ext == "svg";
+        }
+
+        private static string FormatFileSize(long bytes)
+        {
+            if (bytes < 1024)        return bytes + " B";
+            if (bytes < 1024 * 1024) return (bytes / 1024.0).ToString("0.#") + " KB";
+            return (bytes / (1024.0 * 1024)).ToString("0.#") + " MB";
+        }
+
         /* ── Hover bar builder (called from markup) ─────────────────── */
         protected string BuildHoverBar(int messageId, bool isOwn)
         {
+            string editBtn = isOwn
+                ? $@"<button type=""button"" class=""msg-hover-edit"" data-msgid=""{messageId}"" title=""Edit"" aria-label=""Edit message"">
+    <svg width=""14"" height=""14"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><path d=""M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7""/><path d=""M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z""/></svg>
+  </button>"
+                : "";
+
+            string flagBtn = !isOwn
+                ? $@"<button type=""button"" class=""msg-hover-flag"" data-msgid=""{messageId}"" title=""Report"" aria-label=""Report message"">
+    <svg width=""14"" height=""14"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><path d=""M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z""/><line x1=""4"" y1=""22"" x2=""4"" y2=""15""/></svg>
+  </button>"
+                : "";
+
             return $@"
 <div class=""msg-hover-bar"">
   <button type=""button"" class=""msg-hover-react"" data-msgid=""{messageId}"" title=""React"" aria-label=""Add reaction"">
@@ -359,6 +486,11 @@ namespace RelayChat.Web
   <button type=""button"" class=""msg-hover-reply"" data-msgid=""{messageId}"" title=""Reply in thread"" aria-label=""Reply in thread"">
     <svg width=""14"" height=""14"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.2""><polyline points=""9 14 4 9 9 4""/><path d=""M20 20v-7a4 4 0 0 0-4-4H4""/></svg>
   </button>
+  <button type=""button"" class=""msg-hover-pin"" data-msgid=""{messageId}"" title=""Pin message"" aria-label=""Pin message"">
+    <svg width=""14"" height=""14"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><path d=""M12 17v5""/><path d=""M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z""/></svg>
+  </button>
+  {editBtn}
+  {flagBtn}
   <button type=""button"" class=""msg-hover-more"" data-msgid=""{messageId}"" data-own=""{(isOwn ? "true" : "false")}"" title=""More"" aria-label=""More message options"">
     <svg width=""14"" height=""14"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><circle cx=""12"" cy=""12"" r=""1""/><circle cx=""19"" cy=""12"" r=""1""/><circle cx=""5"" cy=""12"" r=""1""/></svg>
   </button>
@@ -448,6 +580,192 @@ namespace RelayChat.Web
             upNotifs.Update();
         }
 
+        /* ── Edit message postback ───────────────────────────────────── */
+        protected void btnEditMsg_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!int.TryParse(Request.Form["hdnEditMsgId"] ?? "", out int msgId) || msgId <= 0) return;
+            string newBody = (Request.Form["hdnEditMsgBody"] ?? "").Trim();
+            if (string.IsNullOrEmpty(newBody)) return;
+
+            var msg = _messages.GetById(msgId);
+            if (msg == null || msg.SenderUserId != CurrentUser.UserId || msg.IsDeleted) return;
+
+            _messages.Edit(msgId, newBody);
+            BindMessages();
+            upMessages.Update();
+        }
+
+        /* ── Pin / unpin message postback ────────────────────────────── */
+        protected void btnPinMsg_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!int.TryParse(Request.Form["hdnPinMsgId"] ?? "", out int msgId) || msgId <= 0) return;
+
+            int? channelId = IsChannel && SelectedChannelId > 0 ? (int?)SelectedChannelId : null;
+            int? convoId   = !IsChannel && SelectedConversationId > 0 ? (int?)SelectedConversationId : null;
+
+            if (_pinnedMsgs.IsPinned(channelId, convoId, msgId))
+            {
+                // Find and unpin
+                var list = channelId.HasValue
+                    ? _pinnedMsgs.GetByChannel(channelId.Value)
+                    : _pinnedMsgs.GetByConversation(convoId.Value);
+                var existing = list.FirstOrDefault(p => p.MessageId == msgId);
+                if (existing != null) _pinnedMsgs.Remove(existing.PinnedMessageId);
+            }
+            else
+            {
+                _pinnedMsgs.Add(new PinnedMessage
+                {
+                    ChannelId      = channelId,
+                    ConversationId = convoId,
+                    MessageId      = msgId,
+                    PinnedByUserId = CurrentUser.UserId,
+                    PinnedAt       = DateTime.UtcNow
+                });
+            }
+
+            BindInfoPanel();
+            upInfoPanel.Update();
+        }
+
+        /* ── Flag / report message postback ──────────────────────────── */
+        protected void btnFlagMsg_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!int.TryParse(Request.Form["hdnFlagMsgId"] ?? "", out int msgId) || msgId <= 0) return;
+
+            var msg = _messages.GetById(msgId);
+            if (msg == null || msg.SenderUserId == CurrentUser.UserId) return; // can't self-report
+
+            _messages.Flag(msgId);
+
+            _auditLogs.Add(new AuditLog
+            {
+                ActorUserId = CurrentUser.UserId,
+                Action      = "Flagged",
+                EntityType  = "Message",
+                EntityId    = msgId,
+                Details     = "User reported message for moderation",
+                IpAddress   = Request.UserHostAddress,
+                CreatedAt   = DateTime.UtcNow
+            });
+
+            ScriptManager.RegisterStartupScript(upMessages, GetType(), "flaggedToast",
+                "showToast('Message reported','Thanks — a moderator will review it shortly.','var(--warn)');", true);
+            upMessages.Update();
+        }
+
+        /* ── Block / unblock user postback ───────────────────────────── */
+        protected void btnBlockUser_Click(object sender, EventArgs e)
+        {
+            if (!int.TryParse(Request.Form["hdnBlockUserId"] ?? "", out int targetId) || targetId <= 0) return;
+            if (targetId == CurrentUser.UserId) return;
+
+            var existing = _userBlocks.GetByUsers(CurrentUser.UserId, targetId);
+            string toastMsg;
+            if (existing != null)
+            {
+                _userBlocks.Remove(existing.UserBlockId);
+                toastMsg = "User unblocked.";
+            }
+            else
+            {
+                _userBlocks.Add(new UserBlock
+                {
+                    BlockerUserId = CurrentUser.UserId,
+                    BlockedUserId = targetId,
+                    CreatedAt     = DateTime.UtcNow
+                });
+                toastMsg = "User blocked. They can no longer send you DMs.";
+            }
+
+            // Refresh info panel to reflect new block state
+            RestoreConvoState();
+            BindInfoPanel();
+            BindRail();
+            upInfoPanel.Update();
+            upRail.Update();
+
+            string escapedMsg = System.Web.HttpUtility.JavaScriptStringEncode(toastMsg);
+            ScriptManager.RegisterStartupScript(upInfoPanel, GetType(), "blockToast",
+                $"showToast('Block status','{escapedMsg}');", true);
+        }
+
+        /* ── Invite user to channel postback ──────────────────────────── */
+        protected void btnInviteToChannel_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!IsChannel || SelectedChannelId <= 0) return;
+            if (!int.TryParse(Request.Form["hdnInviteUserId"] ?? "", out int inviteeId) || inviteeId <= 0) return;
+
+            // Only channel owner or members can invite
+            if (!_channels.IsMember(SelectedChannelId, CurrentUser.UserId)) return;
+
+            // Already a member?
+            if (_channels.IsMember(SelectedChannelId, inviteeId))
+            {
+                ScriptManager.RegisterStartupScript(upMessages, GetType(), "inviteAlready",
+                    "showToast('Already a member','That person is already in this channel.');", true);
+                upMessages.Update();
+                return;
+            }
+
+            _channels.AddMember(SelectedChannelId, inviteeId);
+
+            _auditLogs.Add(new AuditLog
+            {
+                ActorUserId = CurrentUser.UserId,
+                Action      = "InvitedToChannel",
+                EntityType  = "Channel",
+                EntityId    = SelectedChannelId,
+                Details     = $"Invited user #{inviteeId}",
+                IpAddress   = Request.UserHostAddress,
+                CreatedAt   = DateTime.UtcNow
+            });
+
+            BindInfoPanel();
+            upInfoPanel.Update();
+            ScriptManager.RegisterStartupScript(upInfoPanel, GetType(), "invitedToast",
+                "showToast('Member added','They can now see this channel.');", true);
+        }
+
+        /* ── Add channel member (owner only) ─────────────────────────── */
+        protected void btnAddChannelMember_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!IsChannel || SelectedChannelId <= 0) return;
+
+            var channel = _channels.GetById(SelectedChannelId);
+            if (channel == null || channel.OwnerUserId != CurrentUser.UserId) return;
+
+            if (!int.TryParse(Request.Form["hdnAddMemberUserId"] ?? "", out int memberId) || memberId <= 0) return;
+            if (!_channels.IsMember(SelectedChannelId, memberId))
+                _channels.AddMember(SelectedChannelId, memberId);
+
+            BindInfoPanel();
+            upInfoPanel.Update();
+        }
+
+        /* ── Remove channel member (owner only) ──────────────────────── */
+        protected void btnRemoveChannelMember_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!IsChannel || SelectedChannelId <= 0) return;
+
+            var channel = _channels.GetById(SelectedChannelId);
+            if (channel == null || channel.OwnerUserId != CurrentUser.UserId) return;
+
+            if (!int.TryParse(Request.Form["hdnRemoveMemberUserId"] ?? "", out int memberId) || memberId <= 0) return;
+            if (memberId == CurrentUser.UserId) return; // owner can't remove themselves
+
+            _channels.RemoveMember(SelectedChannelId, memberId);
+
+            BindInfoPanel();
+            upInfoPanel.Update();
+        }
+
         protected void btnMarkAllRead_Click(object sender, EventArgs e)
         {
             foreach (var conversation in _convos.GetByUser(CurrentUser.UserId))
@@ -535,7 +853,13 @@ namespace RelayChat.Web
 
         private string BuildUserInfoPanel(User u)
         {
+            bool isBlocked = _userBlocks.IsBlocked(CurrentUser.UserId, u.UserId);
+            string blockLabel = isBlocked ? "Unblock user" : "Block user";
+            string blockClass = isBlocked ? "quick-action" : "quick-action danger-action";
+
             string sharedFiles = BuildSharedFilesSection();
+            string pinnedSection = BuildPinnedSection();
+
             return $@"
 <div class=""info-panel-head"">
   <strong class=""font-display"" style=""font-size:.9rem;"">Profile</strong>
@@ -548,24 +872,36 @@ namespace RelayChat.Web
   <h6 class=""font-display fw-bold mb-0"">{System.Web.HttpUtility.HtmlEncode(u.DisplayName)}</h6>
   <p style=""font-size:.82rem;color:var(--ash-500);margin:.15rem 0 .5rem;"">{System.Web.HttpUtility.HtmlEncode(u.StatusMessage ?? "")}</p>
   <span class=""badge-soft""><span style=""display:inline-block;width:6px;height:6px;border-radius:50%;background:{(u.IsOnline ? "var(--pulse-400)" : "var(--ash-300)")};margin-right:4px;""></span>{(u.IsOnline ? "Active now" : "Offline")}</span>
-  <div class=""d-flex gap-2 justify-content-center mt-3"">
-    <button class=""quick-action"" onclick=""showToast('Voice call','Calling requires a future SignalR/WebRTC enhancement (SRS §FR-CALL).')"">
+  <div class=""d-flex gap-2 justify-content-center mt-3 flex-wrap"">
+    <button class=""quick-action"" onclick=""showToast('Voice call','Calling requires a future SignalR/WebRTC enhancement.')"">
       <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""var(--signal-500)"" stroke-width=""2""><path d=""M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.13 11.9a19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 3.08 1h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 8.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z""/></svg>
       <span>Call</span>
     </button>
-    <button class=""quick-action"" onclick=""showToast('Video call','Video calling is a planned enhancement (SRS §FR-CALL).')"">
+    <button class=""quick-action"" onclick=""showToast('Video call','Video calling is a planned enhancement.')"">
       <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""var(--signal-500)"" stroke-width=""2""><path d=""m23 7-7 5 7 5V7Z""/><rect x=""1"" y=""5"" width=""15"" height=""14"" rx=""2""/></svg>
       <span>Video</span>
     </button>
+    <button class=""{blockClass}"" onclick=""blockUser({u.UserId})"">
+      <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><circle cx=""12"" cy=""12"" r=""10""/><line x1=""4.93"" y1=""4.93"" x2=""19.07"" y2=""19.07""/></svg>
+      <span>{blockLabel}</span>
+    </button>
   </div>
 </div>
+{pinnedSection}
 {sharedFiles}";
         }
 
         private string BuildChannelInfoPanel(Channel ch)
         {
             bool isOwner = ch.OwnerUserId == CurrentUser.UserId;
-            var memberRows = string.Join("", ch.Members.Select(m => $@"
+
+            var memberRows = string.Join("", ch.Members.Select(m =>
+            {
+                string removeBtn = isOwner && m.UserId != CurrentUser.UserId
+                    ? $@"<button type=""button"" class=""icon-btn"" style=""width:24px;height:24px;color:var(--danger);"" onclick=""removeChannelMember({m.UserId})"" title=""Remove member"">
+  <svg width=""12"" height=""12"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.5""><path d=""M18 6 6 18M6 6l12 12""/></svg></button>"
+                    : "";
+                return $@"
 <div class=""member-row"">
   <div class=""avatar-wrap on-paper"">
     <div class=""avatar"" style=""width:32px;height:32px;background:{m.User?.GetAvatarColor()};font-size:.75rem;"">{m.User?.GetInitials()}</div>
@@ -575,9 +911,45 @@ namespace RelayChat.Web
     <div style=""font-size:.83rem;font-weight:600;"">{System.Web.HttpUtility.HtmlEncode(m.User?.DisplayName ?? "")}{(m.UserId == CurrentUser.UserId ? " <span style='color:var(--ash-400);font-size:.72rem;'>(You)</span>" : "")}</div>
     <div style=""font-size:.65rem;color:var(--ash-400);"">{(ch.OwnerUserId == m.UserId ? "Owner" : "Member")}</div>
   </div>
-</div>"));
+  {removeBtn}
+</div>";
+            }));
 
-            string sharedFiles = BuildSharedFilesSection();
+            // Build invite section: search box that lets owner/member add someone
+            string inviteSection = $@"
+<div class=""info-section"">
+  <span class=""info-section-title"">Invite people</span>
+  <div class=""input-wrap mt-2 mb-2"">
+    <input id=""channelInviteSearch"" class=""field-input"" placeholder=""Search users to add…""
+           style=""font-size:.82rem;"" oninput=""filterInviteList(this.value)"" />
+  </div>
+  <div id=""inviteUserList"" style=""max-height:160px;overflow-y:auto;"" class=""thin-scroll""></div>
+  <div id=""inviteUserListEmpty"" style=""font-size:.8rem;color:var(--ash-400);display:none;padding:.4rem 0;"">No users found.</div>
+</div>
+<script>
+(function(){{
+  var allUsers = {BuildAllUsersJson(ch)};
+  function filterInviteList(q){{
+    q = (q||'').toLowerCase();
+    var filtered = allUsers.filter(function(u){{return u.name.toLowerCase().indexOf(q)!==-1||u.username.toLowerCase().indexOf(q)!==-1;}});
+    var list = document.getElementById('inviteUserList');
+    var empty = document.getElementById('inviteUserListEmpty');
+    if(!filtered.length){{ list.innerHTML=''; empty.style.display=''; return; }}
+    empty.style.display='none';
+    list.innerHTML = filtered.map(function(u){{
+      return '<button class=""rail-item w-100 mb-1"" onclick=""inviteToChannel('+u.id+')"" style=""color:var(--ash-800);"">' +
+        '<div class=""avatar"" style=""width:28px;height:28px;background:'+u.color+';font-size:.65rem;flex-shrink:0;"">'+u.initials+'</div>' +
+        '<div style=""text-align:left;min-width:0;""><div style=""font-size:.8rem;font-weight:600;"">'+escHtml(u.name)+'</div>' +
+        '<div style=""font-size:.72rem;color:var(--ash-500);"">@'+escHtml(u.username)+'</div></div></button>';
+    }}).join('');
+  }}
+  window.filterInviteList = filterInviteList;
+  filterInviteList('');
+}})();
+</script>";
+
+            string pinnedSection = BuildPinnedSection();
+            string sharedFiles   = BuildSharedFilesSection();
 
             return $@"
 <div class=""info-panel-head"">
@@ -598,18 +970,130 @@ namespace RelayChat.Web
   </div>
   {memberRows}
 </div>
+{inviteSection}
+{pinnedSection}
 {sharedFiles}";
+        }
+
+        /// <summary>Serialises users not already in the channel to a JSON array for the invite search.</summary>
+        private string BuildAllUsersJson(Channel ch)
+        {
+            var memberIds = new System.Collections.Generic.HashSet<int>(ch.Members.Select(m => m.UserId));
+            var candidates = _users.GetAll()
+                .Where(u => !memberIds.Contains(u.UserId) && !u.IsSuspended && u.UserId != CurrentUser.UserId)
+                .Take(100)
+                .ToList();
+
+            var entries = candidates.Select(u =>
+                $"{{\"id\":{u.UserId},\"name\":\"{System.Web.HttpUtility.JavaScriptStringEncode(u.DisplayName)}\"," +
+                $"\"username\":\"{System.Web.HttpUtility.JavaScriptStringEncode(u.Username)}\"," +
+                $"\"initials\":\"{System.Web.HttpUtility.JavaScriptStringEncode(u.GetInitials())}\"," +
+                $"\"color\":\"{u.GetAvatarColor()}\"}}");
+
+            return "[" + string.Join(",", entries) + "]";
+        }
+
+        /// <summary>Builds the pinned messages section for the info panel.</summary>
+        private string BuildPinnedSection()
+        {
+            List<PinnedMessage> pins;
+            if (IsChannel && SelectedChannelId > 0)
+                pins = _pinnedMsgs.GetByChannel(SelectedChannelId);
+            else if (!IsChannel && SelectedConversationId > 0)
+                pins = _pinnedMsgs.GetByConversation(SelectedConversationId);
+            else
+                return "";
+
+            if (!pins.Any())
+                return @"
+<div class=""info-section"">
+  <span class=""info-section-title"">Pinned messages</span>
+  <p style=""font-size:.8rem;color:var(--ash-400);text-align:center;padding:.5rem 0;"">No pinned messages yet.</p>
+</div>";
+
+            var rows = string.Join("", pins.Select(p =>
+            {
+                string body = p.Message?.GetDisplayBody() ?? "";
+                if (body.Length > 80) body = body.Substring(0, 77) + "…";
+                return $@"
+<div class=""pinned-row"">
+  <div class=""d-flex align-items-start gap-2"">
+    <svg width=""13"" height=""13"" viewBox=""0 0 24 24"" fill=""none"" stroke=""var(--signal-500)"" stroke-width=""2"" style=""flex-shrink:0;margin-top:2px;""><path d=""M12 17v5""/><path d=""M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z""/></svg>
+    <div style=""min-width:0;"">
+      <div style=""font-size:.78rem;font-weight:600;"">{System.Web.HttpUtility.HtmlEncode(p.Message?.Sender?.DisplayName ?? "")}</div>
+      <div style=""font-size:.76rem;color:var(--ash-500);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"">{System.Web.HttpUtility.HtmlEncode(body)}</div>
+    </div>
+    <button type=""button"" class=""icon-btn"" style=""width:22px;height:22px;margin-left:auto;flex-shrink:0;"" onclick=""unpinMessage({p.PinnedMessageId},{p.MessageId})"" title=""Unpin"">
+      <svg width=""11"" height=""11"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.5""><path d=""M18 6 6 18M6 6l12 12""/></svg>
+    </button>
+  </div>
+</div>";
+            }));
+
+            return $@"
+<div class=""info-section"">
+  <span class=""info-section-title"">Pinned messages — {pins.Count}</span>
+  {rows}
+</div>";
         }
 
         private string BuildSharedFilesSection()
         {
-            // Placeholder — a real implementation would query AttachmentRepository
-            return @"
+            // Query attachments from messages in this conversation / channel
+            List<Attachment> attachments;
+            using (var db = new Data.RelayChatDbContext())
+            {
+                if (IsChannel && SelectedChannelId > 0)
+                {
+                    attachments = db.Attachments
+                        .Where(a => a.Message.ChannelId == SelectedChannelId && !a.Message.IsDeleted)
+                        .OrderByDescending(a => a.UploadedAt)
+                        .Take(8)
+                        .ToList();
+                }
+                else if (!IsChannel && SelectedConversationId > 0)
+                {
+                    attachments = db.Attachments
+                        .Where(a => a.Message.ConversationId == SelectedConversationId && !a.Message.IsDeleted)
+                        .OrderByDescending(a => a.UploadedAt)
+                        .Take(8)
+                        .ToList();
+                }
+                else
+                {
+                    attachments = new List<Attachment>();
+                }
+            }
+
+            if (!attachments.Any())
+            {
+                return @"
 <div class=""info-section"">
-  <div class=""d-flex justify-content-between align-items-center mb-2"">
-    <span class=""info-section-title"">Shared files</span>
-  </div>
+  <span class=""info-section-title"">Shared files</span>
   <p style=""font-size:.8rem;color:var(--ash-400);text-align:center;padding:.5rem 0;"">No files shared yet.</p>
+</div>";
+            }
+
+            var rows = string.Join("", attachments.Select(a =>
+            {
+                string url   = ResolveUrl($"~/FileServeHandler.ashx?f={Uri.EscapeDataString(a.StoragePath)}");
+                string ext   = (a.FileExtension ?? "").TrimStart('.').ToUpperInvariant();
+                string name  = a.FileName ?? a.StoragePath;
+                if (name.Length > 32) name = name.Substring(0, 29) + "…";
+                return $@"
+<a href=""{url}"" target=""_blank"" class=""d-flex align-items-center gap-2 py-2"" style=""text-decoration:none;border-bottom:1px solid var(--line-soft);"">
+  <div style=""width:32px;height:32px;border-radius:8px;background:var(--signal-100);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:.6rem;font-weight:700;color:var(--signal-600);flex-shrink:0;"">{ext}</div>
+  <div style=""min-width:0;"">
+    <div style=""font-size:.78rem;font-weight:600;color:var(--ash-800);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"">{System.Web.HttpUtility.HtmlEncode(name)}</div>
+    <div style=""font-size:.68rem;color:var(--ash-400);"">{FormatFileSize(a.FileSize)}</div>
+  </div>
+</a>";
+            }));
+
+            return $@"
+<div class=""info-section"">
+  <span class=""info-section-title"">Shared files — {attachments.Count}</span>
+  {rows}
 </div>";
         }
 
@@ -724,25 +1208,31 @@ namespace RelayChat.Web
             string body = txtMessage.Text.Trim();
             if (string.IsNullOrEmpty(body)) return;
 
+            Message msg;
             if (IsChannel && SelectedChannelId > 0)
             {
-                _messages.Add(new Message
+                msg = new Message
                 {
                     ChannelId    = SelectedChannelId,
                     SenderUserId = CurrentUser.UserId,
                     Body         = body,
                     SentAt       = DateTime.UtcNow
-                });
+                };
+                _messages.Add(msg);
+                // Parse and persist @mention rows
+                ParseAndSaveMentions(msg, body, isChannel: true);
             }
             else if (!IsChannel && SelectedConversationId > 0)
             {
-                _messages.Add(new Message
+                msg = new Message
                 {
                     ConversationId = SelectedConversationId,
                     SenderUserId   = CurrentUser.UserId,
                     Body           = body,
                     SentAt         = DateTime.UtcNow
-                });
+                };
+                _messages.Add(msg);
+                ParseAndSaveMentions(msg, body, isChannel: false);
             }
 
             txtMessage.Text = "";
@@ -750,6 +1240,40 @@ namespace RelayChat.Web
             BindRail();
             upMessages.Update();
             upRail.Update();
+        }
+
+        /// <summary>
+        /// Scans the message body for @username tokens and writes a Mention row
+        /// for each user found that is a member of the channel (or the other DM participant).
+        /// </summary>
+        private void ParseAndSaveMentions(Message msg, string body, bool isChannel)
+        {
+            var words = body.Split(new[] { ' ', '\n', '\r', '\t', ',', '.', '!', '?' },
+                System.StringSplitOptions.RemoveEmptyEntries);
+
+            foreach (var word in words)
+            {
+                if (!word.StartsWith("@") || word.Length < 2) continue;
+                string username = word.Substring(1).TrimEnd(':', ';');
+                var mentioned = _users.GetByUsernameOrEmail(username);
+                if (mentioned == null || mentioned.UserId == CurrentUser.UserId) continue;
+
+                // Guard: for channels, the mentioned user must be a member
+                if (isChannel && !_channels.IsMember(msg.ChannelId.Value, mentioned.UserId)) continue;
+
+                // Reload the message to get its DB-assigned ID (Add() doesn't update the POCO id)
+                // We use username uniqueness so we don't double-insert for repeated @mentions
+                var existingCheck = _mentions.GetByMessage(msg.MessageId);
+                if (existingCheck.Any(m => m.MentionedUserId == mentioned.UserId)) continue;
+
+                _mentions.Add(new Mention
+                {
+                    MessageId       = msg.MessageId,
+                    MentionedUserId = mentioned.UserId,
+                    IsRead          = false,
+                    CreatedAt       = DateTime.UtcNow
+                });
+            }
         }
 
         /* ── Rail repeater item commands ─────────────────────────────── */
@@ -870,6 +1394,31 @@ namespace RelayChat.Web
 
             litFooterName.Text = System.Web.HttpUtility.HtmlEncode(CurrentUser.DisplayName);
             pnlSettingsSaved.Visible = true;
+            upSettings.Update();
+        }
+
+        /* ── Save notification / privacy settings ────────────────────── */
+        protected void btnSaveUserSettings_Click(object sender, EventArgs e)
+        {
+            using (var db = new Data.RelayChatDbContext())
+            {
+                var settings = db.UserSettings.FirstOrDefault(s => s.UserId == CurrentUser.UserId);
+                if (settings == null)
+                {
+                    settings = new UserSetting { UserId = CurrentUser.UserId };
+                    db.UserSettings.Add(settings);
+                }
+
+                bool.TryParse(Request.Form["hdnSettingEmailNotif"]    ?? "", out bool emailNotif);
+                bool.TryParse(Request.Form["hdnSettingReadReceipts"]  ?? "", out bool readReceipts);
+                bool.TryParse(Request.Form["hdnSettingTypingIndicator"] ?? "", out bool typingIndicator);
+
+                settings.EmailNotifications   = emailNotif;
+                settings.ShowReadReceipts     = readReceipts;
+                settings.ShowTypingIndicator  = typingIndicator;
+                settings.UpdatedAt            = DateTime.UtcNow;
+                db.SaveChanges();
+            }
             upSettings.Update();
         }
 

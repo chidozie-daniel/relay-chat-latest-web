@@ -22,16 +22,32 @@
 <asp:HiddenField ID="hfCurrentUserRole"     runat="server" />
 <asp:HiddenField ID="hfSelectedConvoType"   runat="server" />
 <asp:HiddenField ID="hfSelectedConvoId"     runat="server" />
+<asp:HiddenField ID="hfUserSettings"        runat="server" />
 <!-- Hidden postback button — triggered by JS selectConvo() to load a conversation -->
-<asp:Button ID="btnLoadConvo"   runat="server" style="display:none;" OnClick="btnLoadConvo_Click"   CausesValidation="false" />
+<asp:Button ID="btnLoadConvo"           runat="server" style="display:none;" OnClick="btnLoadConvo_Click"           CausesValidation="false" />
 <!-- Hidden postback button — triggered by JS postReaction() -->
-<asp:Button ID="btnReact"       runat="server" style="display:none;" OnClick="btnReact_Click"       CausesValidation="false" />
+<asp:Button ID="btnReact"               runat="server" style="display:none;" OnClick="btnReact_Click"               CausesValidation="false" />
 <!-- Hidden postback button — triggered by JS openThread() -->
-<asp:Button ID="btnLoadThread"  runat="server" style="display:none;" OnClick="btnLoadThread_Click"  CausesValidation="false" />
+<asp:Button ID="btnLoadThread"          runat="server" style="display:none;" OnClick="btnLoadThread_Click"          CausesValidation="false" />
 <!-- Hidden postback button — triggered by JS deleteMessage() -->
-<asp:Button ID="btnDeleteMsg"   runat="server" style="display:none;" OnClick="btnDeleteMsg_Click"   CausesValidation="false" />
-<asp:LinkButton ID="btnMarkAllRead" runat="server" style="display:none;" OnClick="btnMarkAllRead_Click" CausesValidation="false" />
-<asp:Button ID="btnUpdatePresence" runat="server" style="display:none;" OnClick="btnUpdatePresence_Click" CausesValidation="false" />
+<asp:Button ID="btnDeleteMsg"           runat="server" style="display:none;" OnClick="btnDeleteMsg_Click"           CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS editMessage() -->
+<asp:Button ID="btnEditMsg"             runat="server" style="display:none;" OnClick="btnEditMsg_Click"             CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS pinMessage() -->
+<asp:Button ID="btnPinMsg"              runat="server" style="display:none;" OnClick="btnPinMsg_Click"              CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS flagMessage() -->
+<asp:Button ID="btnFlagMsg"             runat="server" style="display:none;" OnClick="btnFlagMsg_Click"             CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS blockUser() -->
+<asp:Button ID="btnBlockUser"           runat="server" style="display:none;" OnClick="btnBlockUser_Click"           CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS inviteToChannel() -->
+<asp:Button ID="btnInviteToChannel"     runat="server" style="display:none;" OnClick="btnInviteToChannel_Click"     CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS addChannelMember() (owner only) -->
+<asp:Button ID="btnAddChannelMember"    runat="server" style="display:none;" OnClick="btnAddChannelMember_Click"    CausesValidation="false" />
+<!-- Hidden postback button — triggered by JS removeChannelMember() -->
+<asp:Button ID="btnRemoveChannelMember" runat="server" style="display:none;" OnClick="btnRemoveChannelMember_Click" CausesValidation="false" />
+<asp:LinkButton ID="btnMarkAllRead"     runat="server" style="display:none;" OnClick="btnMarkAllRead_Click"         CausesValidation="false" />
+<asp:Button ID="btnUpdatePresence"      runat="server" style="display:none;" OnClick="btnUpdatePresence_Click"      CausesValidation="false" />
+<asp:Button ID="btnSaveUserSettings"    runat="server" style="display:none;" OnClick="btnSaveUserSettings_Click"    CausesValidation="false" />
 
 <div class="app-shell">
 
@@ -219,7 +235,9 @@
                   <%# ((bool)Eval("IsOwn") || (bool)Eval("IsTight")) ? "" : "<div class=\"msg-sender\">" + System.Web.HttpUtility.HtmlEncode(Eval("SenderName").ToString()) + "</div>" %>
                   <div class="bubble <%# (bool)Eval("IsDeleted") ? "msg-deleted" : "" %>">
                     <%# System.Web.HttpUtility.HtmlEncode(Eval("DisplayBody").ToString()) %>
+                    <%# (bool)Eval("IsEdited") && !(bool)Eval("IsDeleted") ? "<span class=\"msg-edited-label\">(edited)</span>" : "" %>
                   </div>
+                  <%# (string)Eval("AttachmentHtml") %>
                   <!-- Thread link -->
                   <%# (int)Eval("ReplyCount") > 0 ? BuildThreadLink((int)Eval("MessageId"), (int)Eval("ReplyCount")) : "" %>
                   <!-- Reactions row -->
@@ -266,6 +284,14 @@
           <button type="button" class="icon-btn" title="Attach file" id="attachBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </button>
+          <!-- Hidden file input — triggered by attachBtn click -->
+          <input type="file" id="fileInput" style="display:none;"
+                 accept=".jpg,.jpeg,.png,.gif,.webp,.svg,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.zip,.7z,.tar,.gz"
+                 onchange="uploadFile(this)" />
+          <!-- Upload progress bar (hidden until upload starts) -->
+          <div id="uploadProgress" style="display:none;position:absolute;bottom:0;left:0;right:0;height:3px;background:var(--paper-100);border-radius:0 0 var(--r-lg) var(--r-lg);overflow:hidden;">
+            <div id="uploadProgressBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--signal-500),var(--pulse-400));transition:width .2s;"></div>
+          </div>
         </div>
         <asp:UpdatePanel ID="upComposer" runat="server" UpdateMode="Conditional">
           <ContentTemplate>
@@ -559,6 +585,26 @@
 </div>
 
 </form>
+
+<!-- Edit message modal -->
+<div class="modal fade" id="editMsgModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content" style="border-radius:var(--r-lg);border:none;overflow:hidden;">
+      <div class="modal-header" style="border-bottom:1px solid var(--line);">
+        <h5 class="font-display fw-bold mb-0" style="font-size:1rem;">Edit message</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <textarea id="editMsgTextarea" class="field-input" rows="3"
+            style="resize:vertical;min-height:80px;font-family:inherit;font-size:.88rem;"></textarea>
+      </div>
+      <div class="modal-footer" style="border-top:1px solid var(--line);">
+        <button type="button" class="btn-ghost" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn-signal" id="editMsgSaveBtn" style="padding:.5rem 1.1rem;">Save changes</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script>
@@ -1091,9 +1137,8 @@ function updateEmptyState() {
     var count = document.querySelectorAll('#msgScroll .msg-row[data-msg-id]').length;
     empty.style.display = (hasConvo && count === 0) ? 'flex' : 'none';
 }
-if (typeof Sys !== 'undefined') {
-    Sys.WebForms.PageRequestManager.getInstance().add_endRequest(afterAjaxRefresh);
-}
+// NOTE: Sys.endRequest is registered once at the bottom of the script
+// to include both afterAjaxRefresh and wireTypingIndicator.
 
 /* ── Toast helper ───────────────────────────────────────────────────── */
 function showToast(title, body, color) {
@@ -1166,11 +1211,78 @@ document.addEventListener('click', function(e) {
     }
 });
 
-/* ── Attach button (UI stub — file upload requires separate implementation) */
+/* ── Attach button → triggers hidden file input ─────────────────────── */
 var attachBtn = document.getElementById('attachBtn');
 if (attachBtn) attachBtn.addEventListener('click', function() {
-    showToast('Attachments', 'File upload requires the attachment service (see SRS §FR-MSG-05).');
+    var fi = document.getElementById('fileInput');
+    if (fi) fi.click();
 });
+
+/* ── File upload via XHR ────────────────────────────────────────────── */
+function uploadFile(input) {
+    if (!input.files || !input.files[0]) return;
+    var file = input.files[0];
+    var maxBytes = 10 * 1024 * 1024;
+    if (file.size > maxBytes) {
+        showToast('File too large', 'The maximum attachment size is 10 MB.', 'var(--danger)');
+        input.value = '';
+        return;
+    }
+
+    if (!activeType || !activeId) {
+        showToast('No conversation', 'Open a conversation before attaching a file.', 'var(--warn)');
+        input.value = '';
+        return;
+    }
+
+    var fd = new FormData();
+    fd.append('file', file);
+    if (activeType === 'dm')      fd.append('conversationId', activeId);
+    if (activeType === 'channel') fd.append('channelId',      activeId);
+
+    var progress = document.getElementById('uploadProgress');
+    var bar      = document.getElementById('uploadProgressBar');
+    if (progress) progress.style.display = 'block';
+    if (bar)      bar.style.width = '5%';
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '<%= ResolveUrl("~/FileUploadHandler.ashx") %>', true);
+
+    xhr.upload.onprogress = function(e) {
+        if (e.lengthComputable && bar)
+            bar.style.width = Math.round(e.loaded / e.total * 90) + '%';
+    };
+
+    xhr.onload = function() {
+        if (bar) bar.style.width = '100%';
+        setTimeout(function() {
+            if (progress) progress.style.display = 'none';
+            if (bar)      bar.style.width = '0';
+        }, 400);
+
+        try {
+            var resp = JSON.parse(xhr.responseText);
+            if (resp.ok) {
+                showToast('File uploaded', escHtml(resp.fileName || 'File') + ' was sent.', 'var(--pulse-500)');
+                // Trigger a conversation reload so the new attachment message appears
+                selectConvo(activeType, activeId);
+            } else {
+                showToast('Upload failed', resp.error || 'Could not upload the file.', 'var(--danger)');
+            }
+        } catch(err) {
+            showToast('Upload failed', 'Unexpected server response.', 'var(--danger)');
+        }
+        input.value = '';
+    };
+
+    xhr.onerror = function() {
+        if (progress) progress.style.display = 'none';
+        showToast('Upload failed', 'Network error — check your connection.', 'var(--danger)');
+        input.value = '';
+    };
+
+    xhr.send(fd);
+}
 
 /* ── Message hover bars (wire after each UpdatePanel refresh) ──────── */
 function wireHoverBars() {
@@ -1203,6 +1315,235 @@ function wireHoverBars() {
             e.stopPropagation();
             openMessageMoreMenu(el);
         });
+    });
+    // Edit button
+    document.querySelectorAll('.msg-hover-edit').forEach(function(btn) {
+        var el = /** @type {HTMLElement} */ (btn);
+        if (el.dataset.wired === '1') return; el.dataset.wired = '1';
+        el.addEventListener('click', function(e) {
+            e.stopPropagation();
+            var row = /** @type {HTMLElement} */ (el.closest('[data-msg-id]'));
+            if (!row) return;
+            openEditModal(row.dataset.msgId || '', row);
+        });
+    });
+    // Pin button
+    document.querySelectorAll('.msg-hover-pin').forEach(function(btn) {
+        var el = /** @type {HTMLElement} */ (btn);
+        if (el.dataset.wired === '1') return; el.dataset.wired = '1';
+        el.addEventListener('click', function(e) {
+            e.stopPropagation();
+            var row = /** @type {HTMLElement} */ (el.closest('[data-msg-id]'));
+            if (!row) return;
+            pinMessage(row.dataset.msgId || '');
+        });
+    });
+    // Flag (report) button
+    document.querySelectorAll('.msg-hover-flag').forEach(function(btn) {
+        var el = /** @type {HTMLElement} */ (btn);
+        if (el.dataset.wired === '1') return; el.dataset.wired = '1';
+        el.addEventListener('click', function(e) {
+            e.stopPropagation();
+            var row = /** @type {HTMLElement} */ (el.closest('[data-msg-id]'));
+            if (!row) return;
+            if (confirm('Report this message for moderation review?')) {
+                flagMessage(row.dataset.msgId || '');
+            }
+        });
+    });
+}
+
+/* ── Edit message ───────────────────────────────────────────────────── */
+var _editMsgId = null;
+function openEditModal(msgId, rowEl) {
+    _editMsgId = msgId;
+    var bubble = rowEl ? rowEl.querySelector('.bubble') : null;
+    var ta = document.getElementById('editMsgTextarea');
+    if (ta) ta.value = bubble ? bubble.childNodes[0].textContent.trim() : '';
+    var modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('editMsgModal'));
+    modal.show();
+    if (ta) setTimeout(function() { ta.focus(); ta.select(); }, 300);
+}
+var editSaveBtn = document.getElementById('editMsgSaveBtn');
+if (editSaveBtn) editSaveBtn.addEventListener('click', function() {
+    if (!_editMsgId) return;
+    var ta = document.getElementById('editMsgTextarea');
+    var newBody = ta ? ta.value.trim() : '';
+    if (!newBody) return;
+    var form = document.getElementById('form1');
+    appendHidden(form, 'hdnEditMsgId',   _editMsgId);
+    appendHidden(form, 'hdnEditMsgBody', newBody);
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('editMsgModal')).hide();
+    __doPostBack('<%= btnEditMsg.UniqueID %>', '');
+    _editMsgId = null;
+});
+
+/* ── Pin message ────────────────────────────────────────────────────── */
+function pinMessage(msgId) {
+    appendHidden(document.getElementById('form1'), 'hdnPinMsgId', msgId);
+    __doPostBack('<%= btnPinMsg.UniqueID %>', '');
+}
+function unpinMessage(pinnedId, msgId) {
+    appendHidden(document.getElementById('form1'), 'hdnPinMsgId', msgId);
+    __doPostBack('<%= btnPinMsg.UniqueID %>', '');
+}
+
+/* ── Flag / report message ──────────────────────────────────────────── */
+function flagMessage(msgId) {
+    appendHidden(document.getElementById('form1'), 'hdnFlagMsgId', msgId);
+    __doPostBack('<%= btnFlagMsg.UniqueID %>', '');
+}
+
+/* ── Block / unblock user ───────────────────────────────────────────── */
+function blockUser(userId) {
+    appendHidden(document.getElementById('form1'), 'hdnBlockUserId', userId);
+    __doPostBack('<%= btnBlockUser.UniqueID %>', '');
+}
+
+/* ── Invite user to channel ─────────────────────────────────────────── */
+function inviteToChannel(userId) {
+    appendHidden(document.getElementById('form1'), 'hdnInviteUserId', userId);
+    __doPostBack('<%= btnInviteToChannel.UniqueID %>', '');
+}
+
+/* ── Remove channel member ──────────────────────────────────────────── */
+function removeChannelMember(userId) {
+    if (!confirm('Remove this member from the channel?')) return;
+    appendHidden(document.getElementById('form1'), 'hdnRemoveMemberUserId', userId);
+    __doPostBack('<%= btnRemoveChannelMember.UniqueID %>', '');
+}
+
+/* ── Utility: append a temporary hidden input to the form ───────────── */
+function appendHidden(form, name, value) {
+    var hf = document.createElement('input');
+    hf.type = 'hidden'; hf.name = name; hf.value = value;
+    form.appendChild(hf);
+}
+
+/* ── Presence heartbeat ─────────────────────────────────────────────── */
+// Sends a heartbeat every 25 s while the tab is visible.
+// On page-hide / beforeunload sends an "offline" signal.
+var _presenceUrl = '<%= ResolveUrl("~/PresenceHandler.ashx") %>';
+
+function sendPresence(action) {
+    var fd = new FormData();
+    fd.append('action', action);
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', _presenceUrl, true);
+    xhr.send(fd);
+}
+
+// Initial heartbeat on load
+sendPresence('heartbeat');
+
+// Repeat every 25 seconds
+setInterval(function() {
+    if (!document.hidden) sendPresence('heartbeat');
+}, 25000);
+
+// Mark offline when tab is hidden or page is closed
+document.addEventListener('visibilitychange', function() {
+    sendPresence(document.hidden ? 'offline' : 'heartbeat');
+});
+window.addEventListener('beforeunload', function() { sendPresence('offline'); });
+window.addEventListener('pagehide',     function() { sendPresence('offline'); });
+
+/* ── Typing indicator ───────────────────────────────────────────────── */
+// Detects keystrokes in the composer, sends a typing signal to the server,
+// then sends a "stop typing" signal after 3 s of inactivity.
+var _typingTimeout  = null;
+var _isTyping       = false;
+var _pollUrl        = '<%= ResolveUrl("~/PresenceHandler.ashx") %>';
+
+function sendTypingSignal(typing) {
+    if (!activeType || !activeId) return;
+    var fd = new FormData();
+    fd.append('action',    'typing');
+    fd.append('convoType', activeType);
+    fd.append('convoId',   String(activeId));
+    fd.append('typing',    typing ? 'true' : 'false');
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', _presenceUrl, true);
+    xhr.send(fd);
+    _isTyping = typing;
+}
+
+// Hook into the composer textarea — wired after UpdatePanel refresh too
+function wireTypingIndicator() {
+    var ta = document.getElementById('<%= txtMessage.ClientID %>');
+    if (!ta || ta.dataset.typingWired === '1') return;
+    ta.dataset.typingWired = '1';
+
+    ta.addEventListener('input', function() {
+        if (!_isTyping) sendTypingSignal(true);
+        clearTimeout(_typingTimeout);
+        _typingTimeout = setTimeout(function() { sendTypingSignal(false); }, 3000);
+    });
+
+    ta.addEventListener('keydown', function(e) {
+        // On Enter-to-send, immediately clear the typing signal
+        if (e.key === 'Enter' && !e.shiftKey) {
+            clearTimeout(_typingTimeout);
+            sendTypingSignal(false);
+        }
+    });
+}
+wireTypingIndicator();
+
+/* ── Poll for typing signals from others ────────────────────────────── */
+// Polls every 2 s when a conversation is active.
+// Updates the subtitle area and shows/hides the typing bubble.
+setInterval(function() {
+    if (!activeType || !activeId) return;
+    var url = _pollUrl + '?action=poll&convoType=' + encodeURIComponent(activeType) +
+              '&convoId=' + encodeURIComponent(activeId);
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.onload = function() {
+        try {
+            var data = JSON.parse(xhr.responseText);
+            if (!data.ok) return;
+            updateTypingUI(data.typing || []);
+        } catch(e) {}
+    };
+    xhr.send();
+}, 2000);
+
+function updateTypingUI(names) {
+    var row     = document.getElementById('typingRow');
+    var sub     = document.getElementById('convoSubtitle');
+    var subText = sub ? sub.dataset.baseSubtitle || sub.textContent : '';
+
+    if (names.length === 0) {
+        if (row) row.style.display = 'none';
+        // Restore subtitle only if it was replaced by a typing message
+        if (sub && sub.dataset.wasTyping === '1') {
+            sub.textContent = sub.dataset.baseSubtitle || '';
+            sub.dataset.wasTyping = '0';
+        }
+    } else {
+        if (row) {
+            row.style.display = 'flex';
+            var scroll = document.getElementById('msgScroll');
+            if (scroll) scroll.scrollTop = scroll.scrollHeight;
+        }
+        if (sub) {
+            if (!sub.dataset.baseSubtitle || sub.dataset.wasTyping !== '1')
+                sub.dataset.baseSubtitle = sub.textContent;
+            var label = names.length === 1
+                ? escHtml(names[0]) + ' is typing…'
+                : names.length + ' people are typing…';
+            sub.textContent = label;
+            sub.dataset.wasTyping = '1';
+        }
+    }
+}
+
+// Re-wire typing indicator after every UpdatePanel refresh
+if (typeof Sys !== 'undefined') {
+    Sys.WebForms.PageRequestManager.getInstance().add_endRequest(function() {
+        wireTypingIndicator();
+        afterAjaxRefresh();
     });
 }
 
@@ -1246,10 +1587,7 @@ function openMessageMoreMenu(anchorBtn) {
 
 /* ── Delete message via hidden postback ─────────────────────────────── */
 function deleteMessage(msgId) {
-    var form = document.getElementById('form1');
-    var hf = document.createElement('input');
-    hf.type = 'hidden'; hf.name = 'hdnDeleteMsgId'; hf.value = msgId;
-    form.appendChild(hf);
+    appendHidden(document.getElementById('form1'), 'hdnDeleteMsgId', msgId);
     __doPostBack('<%= btnDeleteMsg.UniqueID %>', '');
 }
 
@@ -1378,22 +1716,6 @@ function openThread(msgId) {
     oc.show();
 }
 
-/* ── Typing indicator helper (shown server-side via SignalR in production) */
-function showTypingIndicator(name) {
-    var row = document.getElementById('typingRow');
-    if (row) {
-        row.style.display = 'flex';
-        var sub = document.getElementById('convoSubtitle');
-        if (sub && name) sub.textContent = name + ' is typing…';
-        var scroll = document.getElementById('msgScroll');
-        if (scroll) scroll.scrollTop = scroll.scrollHeight;
-    }
-}
-function hideTypingIndicator() {
-    var row = document.getElementById('typingRow');
-    if (row) row.style.display = 'none';
-}
-
 /* ── Apply data-bg colours (server-side data-binding avoids invalid CSS) ── */
 function applyDataBgColors() {
     document.querySelectorAll('[data-bg]').forEach(function(el) {
@@ -1410,6 +1732,23 @@ refreshRailSections();
 applyPinned();
 applyMuteFlags();
 refreshRailView();
+// Seed JS settings from server-persisted values on first load
+(function() {
+    var hf = document.getElementById('<%= hfUserSettings.ClientID %>');
+    if (!hf || !hf.value) return;
+    try {
+        var serverSettings = JSON.parse(hf.value);
+        // Only apply keys the server knows about — don't clobber localStorage-only keys
+        var merge = {
+            receipts:        serverSettings.showReadReceipts,
+            toasts:          serverSettings.pushNotifications
+        };
+        Object.keys(merge).forEach(function(k) {
+            if (typeof merge[k] === 'boolean') userSettings[k] = merge[k];
+        });
+        saveUserSettings();
+    } catch(e) {}
+})();
 setTimeout(simulateConnectionBlip, 7000);
 updateEmptyState();
 applyUserSettings();

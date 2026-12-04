@@ -137,31 +137,65 @@ namespace RelayChat.Web.Admin
             upUsers.Update();
         }
 
-        /* ── Suspend / Reactivate ────────────────────────────────── */
+        /* ── Suspend / Reactivate / Promote ─────────────────────────── */
         protected void rptUsers_ItemCommand(object source, System.Web.UI.WebControls.RepeaterCommandEventArgs e)
         {
-            if (e.CommandName != "ToggleSuspend") return;
-
             int userId = int.Parse(e.CommandArgument.ToString());
             var user   = _users.GetById(userId);
             if (user == null || user.UserId == CurrentUser.UserId) return;
 
-            bool wasSuspended = user.IsSuspended;
-            if (wasSuspended)
-                _adminService.ReactivateUser(userId);
-            else
-                _adminService.SuspendUser(userId);
-
-            _logs.Add(new AuditLog
+            if (e.CommandName == "ToggleSuspend")
             {
-                ActorUserId = CurrentUser.UserId,
-                Action      = wasSuspended ? "Reactivated" : "Suspended",
-                EntityType  = "User",
-                EntityId    = userId,
-                Details     = $"@{user.Username}",
-                IpAddress   = Request.UserHostAddress,
-                CreatedAt   = DateTime.UtcNow
-            });
+                bool wasSuspended = user.IsSuspended;
+                if (wasSuspended)
+                    _adminService.ReactivateUser(userId);
+                else
+                    _adminService.SuspendUser(userId);
+
+                _logs.Add(new AuditLog
+                {
+                    ActorUserId = CurrentUser.UserId,
+                    Action      = wasSuspended ? "Reactivated" : "Suspended",
+                    EntityType  = "User",
+                    EntityId    = userId,
+                    Details     = $"@{user.Username}",
+                    IpAddress   = Request.UserHostAddress,
+                    CreatedAt   = DateTime.UtcNow
+                });
+            }
+            else if (e.CommandName == "Promote")
+            {
+                bool isAdmin = string.Equals(user.Role, "Administrator", StringComparison.OrdinalIgnoreCase);
+                if (isAdmin)
+                {
+                    user.Role = "User";
+                    _users.Update(user);
+                    _logs.Add(new AuditLog
+                    {
+                        ActorUserId = CurrentUser.UserId,
+                        Action      = "Demoted",
+                        EntityType  = "User",
+                        EntityId    = userId,
+                        Details     = $"@{user.Username} demoted to User",
+                        IpAddress   = Request.UserHostAddress,
+                        CreatedAt   = DateTime.UtcNow
+                    });
+                }
+                else
+                {
+                    _adminService.PromoteToAdmin(userId);
+                    _logs.Add(new AuditLog
+                    {
+                        ActorUserId = CurrentUser.UserId,
+                        Action      = "Promoted",
+                        EntityType  = "User",
+                        EntityId    = userId,
+                        Details     = $"@{user.Username} promoted to Administrator",
+                        IpAddress   = Request.UserHostAddress,
+                        CreatedAt   = DateTime.UtcNow
+                    });
+                }
+            }
 
             BindStats();
             BindUsers(txtUserSearch.Text.Trim());

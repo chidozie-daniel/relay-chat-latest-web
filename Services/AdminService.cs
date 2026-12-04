@@ -52,5 +52,13 @@ namespace RelayChat.Web.Services
         public int GetOnlineCount() => _users.GetAll().FindAll(u => u.IsOnline).Count;
 
         public int GetSuspendedCount() => _users.GetAll().FindAll(u => u.IsSuspended).Count;
+
+        public void DemoteToUser(int userId)
+        {
+            var user = _users.GetById(userId);
+            if (user == null) return;
+            user.Role = "User";
+            _users.Update(user);
+        }
     }
 }
