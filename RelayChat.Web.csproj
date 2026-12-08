@@ -82,6 +82,7 @@
     <Compile Include="Common\AdminPage.cs">
       <SubType>ASPXCodeBehind</SubType>
     </Compile>
+    <Compile Include="Common\ChatEventLogger.cs" />
     <Compile Include="Data\RelayChatDbContext.cs" />
     <Compile Include="Data\RelayChatDbInitializer.cs" />
     <Compile Include="Data\Repositories\IUserRepository.cs" />

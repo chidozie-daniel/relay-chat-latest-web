@@ -11,6 +11,28 @@ namespace RelayChat.Web.Services
     /// </summary>
     public class ChatService
     {
+        // ── Delegates for event notifications ───────────────────────────────
+        
+        /// <summary>Delegate for message-sent events.</summary>
+        public delegate void MessageSentHandler(Message message, User sender);
+        
+        /// <summary>Delegate for channel-created events.</summary>
+        public delegate void ChannelCreatedHandler(Channel channel, User creator);
+        
+        /// <summary>Delegate for user search operations.</summary>
+        public delegate List<User> UserSearchDelegate(string query);
+
+        // ── Events (multicast delegates) ────────────────────────────────────
+        
+        /// <summary>Fires when a direct message is sent.</summary>
+        public event MessageSentHandler OnDirectMessageSent;
+        
+        /// <summary>Fires when a channel message is sent.</summary>
+        public event MessageSentHandler OnChannelMessageSent;
+        
+        /// <summary>Fires when a new channel is created.</summary>
+        public event ChannelCreatedHandler OnChannelCreated;
+
         private readonly IMessageRepository      _messages;
         private readonly IConversationRepository _conversations;
         private readonly IChannelRepository      _channels;
@@ -42,13 +64,18 @@ namespace RelayChat.Web.Services
         public void SendDirectMessage(int conversationId, int senderUserId, string body)
         {
             if (string.IsNullOrWhiteSpace(body)) return;
-            _messages.Add(new Message
+            var message = new Message
             {
                 ConversationId = conversationId,
                 SenderUserId   = senderUserId,
                 Body           = body.Trim(),
                 SentAt         = DateTime.UtcNow
-            });
+            };
+            _messages.Add(message);
+
+            // Fire the delegate if any handlers are subscribed
+            User sender = _users.GetById(senderUserId);
+            OnDirectMessageSent?.Invoke(message, sender);
         }
 
         // ── Channels ────────────────────────────────────────────────────────
@@ -71,6 +98,10 @@ namespace RelayChat.Web.Services
             };
             _channels.Add(ch);
             _channels.AddMember(ch.ChannelId, ownerUserId);
+
+            // Fire the delegate if any handlers are subscribed
+            User creator = _users.GetById(ownerUserId);
+            OnChannelCreated?.Invoke(ch, creator);
             return ch;
         }
 
@@ -80,13 +111,18 @@ namespace RelayChat.Web.Services
         public void SendChannelMessage(int channelId, int senderUserId, string body)
         {
             if (string.IsNullOrWhiteSpace(body)) return;
-            _messages.Add(new Message
+            var message = new Message
             {
                 ChannelId    = channelId,
                 SenderUserId = senderUserId,
                 Body         = body.Trim(),
                 SentAt       = DateTime.UtcNow
-            });
+            };
+            _messages.Add(message);
+
+            // Fire the delegate if any handlers are subscribed
+            User sender = _users.GetById(senderUserId);
+            OnChannelMessageSent?.Invoke(message, sender);
         }
 
         // ── User search ─────────────────────────────────────────────────────
