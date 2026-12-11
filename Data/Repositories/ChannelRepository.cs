@@ -86,6 +86,26 @@ namespace RelayChat.Web.Data.Repositories
             }
         }
 
+        public bool TransferOwnership(int channelId, int currentOwnerId, int newOwnerId)
+        {
+            if (newOwnerId <= 0 || newOwnerId == currentOwnerId) return false;
+
+            using (var db = new RelayChatDbContext())
+            using (var transaction = db.Database.BeginTransaction())
+            {
+                var channel = db.Channels.FirstOrDefault(c =>
+                    c.ChannelId == channelId && c.OwnerUserId == currentOwnerId);
+                bool newOwnerIsMember = db.ChannelMembers.Any(cm =>
+                    cm.ChannelId == channelId && cm.UserId == newOwnerId);
+                if (channel == null || !newOwnerIsMember) return false;
+
+                channel.OwnerUserId = newOwnerId;
+                db.SaveChanges();
+                transaction.Commit();
+                return true;
+            }
+        }
+
         public bool IsMember(int channelId, int userId)
         {
             using (var db = new RelayChatDbContext())

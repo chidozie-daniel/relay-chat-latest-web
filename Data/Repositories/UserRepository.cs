@@ -56,7 +56,10 @@ namespace RelayChat.Web.Data.Repositories
         {
             using (var db = new RelayChatDbContext())
             {
-                db.Entry(user).State = System.Data.Entity.EntityState.Modified;
+                var entry = db.Entry(user);
+                entry.State = System.Data.Entity.EntityState.Modified;
+                entry.Property(u => u.IsOnline).IsModified = false;
+                entry.Property(u => u.LastSeenAt).IsModified = false;
                 db.SaveChanges();
             }
         }

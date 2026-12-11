@@ -8,6 +8,9 @@ namespace RelayChat.Web.Data.Repositories
         Message GetById(int messageId);
         List<Message> GetByConversation(int conversationId);
         List<Message> GetByChannel(int channelId);
+        void MarkConversationRead(int conversationId, int userId);
+        void MarkChannelRead(int channelId, int userId);
+        void MarkAllRead(int userId);
         /// <summary>Returns all direct thread replies to a parent message.</summary>
         List<Message> GetReplies(int parentMessageId);
         void Add(Message message);

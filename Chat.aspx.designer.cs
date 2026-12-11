@@ -25,6 +25,9 @@ namespace RelayChat.Web
         protected global::System.Web.UI.WebControls.Button     btnInviteToChannel;
         protected global::System.Web.UI.WebControls.Button     btnAddChannelMember;
         protected global::System.Web.UI.WebControls.Button     btnRemoveChannelMember;
+        protected global::System.Web.UI.WebControls.Button     btnHideConversation;
+        protected global::System.Web.UI.WebControls.Button     btnLeaveChannel;
+        protected global::System.Web.UI.WebControls.Button     btnTransferChannelOwner;
         protected global::System.Web.UI.WebControls.Button     btnSaveUserSettings;
         protected global::System.Web.UI.WebControls.Button     btnUpdatePresence;
         protected global::System.Web.UI.WebControls.LinkButton  btnMarkAllRead;

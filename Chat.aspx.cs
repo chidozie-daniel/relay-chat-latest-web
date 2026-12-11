@@ -57,6 +57,7 @@ namespace RelayChat.Web
         /* ── Page lifecycle ─────────────────────────────────────────── */
         protected void Page_Load(object sender, EventArgs e)
         {
+            Session["PresenceUserId"] = CurrentUser.UserId;
             lnkAdmin.Visible = IsAdministrator(CurrentUser);
             lnkAdmin.NavigateUrl = ResolveUrl("~/Admin/AdminDashboard.aspx");
 
@@ -64,6 +65,7 @@ namespace RelayChat.Web
             if (scriptManager != null)
             {
                 scriptManager.RegisterAsyncPostBackControl(btnLoadConvo);
+                scriptManager.RegisterAsyncPostBackControl(btnSend);
                 scriptManager.RegisterAsyncPostBackControl(btnEditMsg);
                 scriptManager.RegisterAsyncPostBackControl(btnPinMsg);
                 scriptManager.RegisterAsyncPostBackControl(btnFlagMsg);
@@ -71,6 +73,10 @@ namespace RelayChat.Web
                 scriptManager.RegisterAsyncPostBackControl(btnInviteToChannel);
                 scriptManager.RegisterAsyncPostBackControl(btnAddChannelMember);
                 scriptManager.RegisterAsyncPostBackControl(btnRemoveChannelMember);
+                scriptManager.RegisterAsyncPostBackControl(btnHideConversation);
+                scriptManager.RegisterAsyncPostBackControl(btnLeaveChannel);
+                scriptManager.RegisterAsyncPostBackControl(btnTransferChannelOwner);
+                scriptManager.RegisterAsyncPostBackControl(btnSaveUserSettings);
             }
 
             if (!IsPostBack)
@@ -119,7 +125,15 @@ namespace RelayChat.Web
                    $"\"pushNotifications\":{s.PushNotifications.ToString().ToLower()}," +
                    $"\"showReadReceipts\":{s.ShowReadReceipts.ToString().ToLower()}," +
                    $"\"showTypingIndicator\":{s.ShowTypingIndicator.ToString().ToLower()}," +
-                   $"\"theme\":\"{System.Web.HttpUtility.JavaScriptStringEncode(s.Theme ?? "system")}\"}}";
+                   $"\"theme\":\"{System.Web.HttpUtility.JavaScriptStringEncode(s.Theme ?? "system")}\"," +
+                   $"\"toasts\":{s.ToastNotifications.ToString().ToLower()}," +
+                   $"\"sound\":{s.SoundAlerts.ToString().ToLower()}," +
+                   $"\"mentions\":{s.MentionsOnly.ToString().ToLower()}," +
+                   $"\"fontSize\":\"{System.Web.HttpUtility.JavaScriptStringEncode(s.FontSize ?? "1")}\"," +
+                   $"\"compact\":{s.CompactMode.ToString().ToLower()}," +
+                   $"\"receipts\":{s.ShowReadReceipts.ToString().ToLower()}," +
+                   $"\"onlinestatus\":{s.ShowOnlineStatus.ToString().ToLower()}," +
+                   $"\"previews\":{s.MessagePreviewsInNotifications.ToString().ToLower()}}}";
         }
 
         private static bool IsAdministrator(User user)
@@ -145,6 +159,8 @@ namespace RelayChat.Web
                 {
                     ConversationId     = c.ConversationId,
                     OtherUser          = other,
+                    OtherUserInitials  = other?.GetInitials()   ?? "?",
+                    OtherUserColor     = other?.GetAvatarColor() ?? "#5B5FEF",
                     LastMessageTime    = last != null ? last.GetFormattedTime() : "",
                     LastMessagePreview = last != null ? TruncatePreview(last.GetDisplayBody()) : "No messages yet",
                     UnreadCount        = unread
@@ -265,7 +281,15 @@ namespace RelayChat.Web
         protected void btnLoadConvo_Click(object sender, EventArgs e)
         {
             string arg = Request.Form["__EVENTARGUMENT"] ?? "";
-            if (!ParseConvoArg(arg)) return;
+
+            if (!ParseConvoArg(arg))
+            {
+                // Parse failed — force the UpdatePanel to re-render so the
+                // skeleton injected by JS gets replaced by the panel's HTML.
+                upMessages.Update();
+                return;
+            }
+
             MarkConversationRead();
             BindMessages();
             BindInfoPanel();
@@ -277,36 +301,46 @@ namespace RelayChat.Web
             upRail.Update();
             upInfoPanel.Update();
             upNotifs.Update();
+
             if (SelectedConversationId > 0 || SelectedChannelId > 0)
-                RegisterConversationActivation(IsChannel ? "channel" : "dm",
-                    IsChannel ? SelectedChannelId : SelectedConversationId, "activateLoadedConversation");
+                RegisterConversationActivation(
+                    IsChannel ? "channel" : "dm",
+                    IsChannel ? SelectedChannelId : SelectedConversationId,
+                    "activateLoadedConversation");
         }
 
         private bool ParseConvoArg(string arg)
         {
-            string type = hfSelectedConvoType.Value;
+            // Read directly from raw form post — bypasses ViewState entirely.
+            string type = (Request.Form[hfSelectedConvoType.UniqueID] ?? "").Trim();
+            string rawId = (Request.Form[hfSelectedConvoId.UniqueID]  ?? "").Trim();
             int id;
-            if (!int.TryParse(hfSelectedConvoId.Value, out id) || id <= 0)
+
+            if (string.IsNullOrEmpty(type) || !int.TryParse(rawId, out id) || id <= 0)
             {
-                var parts = arg.Split('_');
-                if (parts.Length < 2 || !int.TryParse(parts[1], out id))
+                // Fallback: __EVENTARGUMENT is "type_id", split on first underscore.
+                int sep = (arg ?? "").IndexOf('_');
+                if (sep < 1) return false;
+                type = arg.Substring(0, sep);
+                if (!int.TryParse(arg.Substring(sep + 1), out id) || id <= 0)
                     return false;
-                type = parts[0];
             }
 
             if (type == "dm")
             {
                 var conversation = _convos.GetById(id);
                 if (conversation == null ||
-                    (conversation.UserAId != CurrentUser.UserId && conversation.UserBId != CurrentUser.UserId))
+                    (conversation.UserAId != CurrentUser.UserId &&
+                     conversation.UserBId != CurrentUser.UserId))
                     return false;
 
                 SelectedConversationId = id;
-                SelectedChannelId = 0;
-                IsChannel = false;
+                SelectedChannelId      = 0;
+                IsChannel              = false;
+                _convos.RestoreForUser(id, CurrentUser.UserId);
                 ViewState["SelectedConversationId"] = id;
-                ViewState["SelectedChannelId"] = 0;
-                ViewState["IsChannel"] = false;
+                ViewState["SelectedChannelId"]      = 0;
+                ViewState["IsChannel"]              = false;
             }
             else if (type == "channel")
             {
@@ -314,11 +348,11 @@ namespace RelayChat.Web
                     return false;
 
                 SelectedConversationId = 0;
-                SelectedChannelId = id;
-                IsChannel = true;
+                SelectedChannelId      = id;
+                IsChannel              = true;
                 ViewState["SelectedConversationId"] = 0;
-                ViewState["SelectedChannelId"] = id;
-                ViewState["IsChannel"] = true;
+                ViewState["SelectedChannelId"]      = id;
+                ViewState["IsChannel"]              = true;
             }
             else
             {
@@ -342,9 +376,9 @@ namespace RelayChat.Web
         private void MarkConversationRead()
         {
             if (IsChannel)
-                MarkMessagesRead(_messages.GetByChannel(SelectedChannelId));
+                _messages.MarkChannelRead(SelectedChannelId, CurrentUser.UserId);
             else
-                MarkMessagesRead(_messages.GetByConversation(SelectedConversationId));
+                _messages.MarkConversationRead(SelectedConversationId, CurrentUser.UserId);
         }
 
         /* ── Message binding ────────────────────────────────────────── */
@@ -364,8 +398,9 @@ namespace RelayChat.Web
                 int  replyCount = _messages.GetReplies(m.MessageId).Count;
 
                 // Load any attachment on this message
-                string attachmentHtml = BuildAttachmentHtml(m.MessageId,
-                    m.SenderUserId == CurrentUser.UserId);
+                string attachmentHtml = m.IsDeleted
+                    ? ""
+                    : BuildAttachmentHtml(m.MessageId, m.SenderUserId == CurrentUser.UserId);
 
                 items.Add(new
                 {
@@ -766,31 +801,94 @@ namespace RelayChat.Web
             upInfoPanel.Update();
         }
 
-        protected void btnMarkAllRead_Click(object sender, EventArgs e)
+        protected void btnTransferChannelOwner_Click(object sender, EventArgs e)
         {
-            foreach (var conversation in _convos.GetByUser(CurrentUser.UserId))
+            RestoreConvoState();
+            if (!IsChannel || SelectedChannelId <= 0) return;
+
+            var channel = _channels.GetById(SelectedChannelId);
+            if (channel == null || channel.OwnerUserId != CurrentUser.UserId ||
+                !int.TryParse(Request.Form["hdnTransferOwnerUserId"] ?? "", out int newOwnerId) ||
+                !_channels.TransferOwnership(SelectedChannelId, CurrentUser.UserId, newOwnerId))
+                return;
+
+            BindInfoPanel();
+            upInfoPanel.Update();
+            ScriptManager.RegisterStartupScript(upInfoPanel, GetType(), "ownershipTransferred",
+                "showToast('Ownership transferred','You can now leave the channel if you choose.');", true);
+        }
+
+        protected void btnHideConversation_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (IsChannel || SelectedConversationId <= 0) return;
+
+            var conversation = _convos.GetById(SelectedConversationId);
+            if (conversation == null ||
+                (conversation.UserAId != CurrentUser.UserId &&
+                 conversation.UserBId != CurrentUser.UserId) ||
+                !_convos.HideForUser(SelectedConversationId, CurrentUser.UserId))
+                return;
+
+            ClearSelectedConversation("Conversation hidden", "Hidden from your conversation list.");
+        }
+
+        protected void btnLeaveChannel_Click(object sender, EventArgs e)
+        {
+            RestoreConvoState();
+            if (!IsChannel || SelectedChannelId <= 0) return;
+
+            var channel = _channels.GetById(SelectedChannelId);
+            if (channel == null || !_channels.IsMember(SelectedChannelId, CurrentUser.UserId))
+                return;
+
+            if (channel.OwnerUserId == CurrentUser.UserId)
             {
-                MarkMessagesRead(_messages.GetByConversation(conversation.ConversationId));
+                ScriptManager.RegisterStartupScript(upInfoPanel, GetType(), "ownerCannotLeave",
+                    "showToast('Transfer ownership first','Channel owners must transfer ownership before leaving.');", true);
+                upInfoPanel.Update();
+                return;
             }
 
-            foreach (var channel in _channels.GetByMember(CurrentUser.UserId))
-            {
-                MarkMessagesRead(_messages.GetByChannel(channel.ChannelId));
-            }
+            _channels.RemoveMember(SelectedChannelId, CurrentUser.UserId);
+            ClearSelectedConversation("Left channel", "You left the channel.");
+        }
+
+        private void ClearSelectedConversation(string toastTitle, string toastMessage)
+        {
+            SelectedConversationId = 0;
+            SelectedChannelId = 0;
+            IsChannel = false;
+            ViewState["SelectedConversationId"] = 0;
+            ViewState["SelectedChannelId"] = 0;
+            ViewState["IsChannel"] = false;
+            ThreadParentMessageId = 0;
+            tmrRefresh.Enabled = false;
+
+            rptMessages.DataSource = new List<object>();
+            rptMessages.DataBind();
+            litInfoPanel.Text = string.Empty;
+            BindRail();
+            BindNotifications();
+
+            upMessages.Update();
+            upRail.Update();
+            upInfoPanel.Update();
+            upNotifs.Update();
+
+            string script = "clearConversationUI(); showToast(" +
+                JsStr(toastTitle) + ", " + JsStr(toastMessage) + ");";
+            ScriptManager.RegisterStartupScript(upMessages, GetType(), "clearConversationUI", script, true);
+        }
+
+        protected void btnMarkAllRead_Click(object sender, EventArgs e)
+        {
+            _messages.MarkAllRead(CurrentUser.UserId);
 
             BindRail();
             BindNotifications();
             upRail.Update();
             upNotifs.Update();
-        }
-
-        private void MarkMessagesRead(IEnumerable<Message> messages)
-        {
-            foreach (var message in messages.Where(m => m.SenderUserId != CurrentUser.UserId && !m.IsRead))
-            {
-                message.IsRead = true;
-                _messages.Update(message);
-            }
         }
 
         /* ── Conversation header (title/subtitle/avatar) ────────────── */
@@ -863,7 +961,7 @@ namespace RelayChat.Web
             return $@"
 <div class=""info-panel-head"">
   <strong class=""font-display"" style=""font-size:.9rem;"">Profile</strong>
-  <button class=""icon-btn"" onclick=""toggleInfoPanel()"" aria-label=""Close"">
+  <button type=""button"" class=""icon-btn"" onclick=""toggleInfoPanel()"" aria-label=""Close profile panel"">
     <svg width=""16"" height=""16"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.2""><path d=""M18 6 6 18M6 6l12 12""/></svg>
   </button>
 </div>
@@ -873,15 +971,15 @@ namespace RelayChat.Web
   <p style=""font-size:.82rem;color:var(--ash-500);margin:.15rem 0 .5rem;"">{System.Web.HttpUtility.HtmlEncode(u.StatusMessage ?? "")}</p>
   <span class=""badge-soft""><span style=""display:inline-block;width:6px;height:6px;border-radius:50%;background:{(u.IsOnline ? "var(--pulse-400)" : "var(--ash-300)")};margin-right:4px;""></span>{(u.IsOnline ? "Active now" : "Offline")}</span>
   <div class=""d-flex gap-2 justify-content-center mt-3 flex-wrap"">
-    <button class=""quick-action"" onclick=""showToast('Voice call','Calling requires a future SignalR/WebRTC enhancement.')"">
+    <button type=""button"" class=""quick-action"" onclick=""showToast('Voice call','Calling requires a future SignalR/WebRTC enhancement.')"">
       <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""var(--signal-500)"" stroke-width=""2""><path d=""M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.13 11.9a19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 3.08 1h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 8.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z""/></svg>
       <span>Call</span>
     </button>
-    <button class=""quick-action"" onclick=""showToast('Video call','Video calling is a planned enhancement.')"">
+    <button type=""button"" class=""quick-action"" onclick=""showToast('Video call','Video calling is a planned enhancement.')"">
       <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""var(--signal-500)"" stroke-width=""2""><path d=""m23 7-7 5 7 5V7Z""/><rect x=""1"" y=""5"" width=""15"" height=""14"" rx=""2""/></svg>
       <span>Video</span>
     </button>
-    <button class=""{blockClass}"" onclick=""blockUser({u.UserId})"">
+    <button type=""button"" class=""{blockClass}"" onclick=""blockUser({u.UserId})"">
       <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><circle cx=""12"" cy=""12"" r=""10""/><line x1=""4.93"" y1=""4.93"" x2=""19.07"" y2=""19.07""/></svg>
       <span>{blockLabel}</span>
     </button>
@@ -897,6 +995,10 @@ namespace RelayChat.Web
 
             var memberRows = string.Join("", ch.Members.Select(m =>
             {
+                string transferBtn = isOwner && m.UserId != CurrentUser.UserId
+                    ? $@"<button type=""button"" class=""icon-btn"" style=""width:24px;height:24px;color:var(--signal-500);"" onclick=""transferChannelOwnership({m.UserId})"" title=""Transfer ownership"" aria-label=""Transfer ownership to {System.Web.HttpUtility.HtmlAttributeEncode(m.User?.DisplayName ?? "member")}"">
+  <svg width=""13"" height=""13"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2""><path d=""m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z""/></svg></button>"
+                    : "";
                 string removeBtn = isOwner && m.UserId != CurrentUser.UserId
                     ? $@"<button type=""button"" class=""icon-btn"" style=""width:24px;height:24px;color:var(--danger);"" onclick=""removeChannelMember({m.UserId})"" title=""Remove member"">
   <svg width=""12"" height=""12"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.5""><path d=""M18 6 6 18M6 6l12 12""/></svg></button>"
@@ -911,6 +1013,7 @@ namespace RelayChat.Web
     <div style=""font-size:.83rem;font-weight:600;"">{System.Web.HttpUtility.HtmlEncode(m.User?.DisplayName ?? "")}{(m.UserId == CurrentUser.UserId ? " <span style='color:var(--ash-400);font-size:.72rem;'>(You)</span>" : "")}</div>
     <div style=""font-size:.65rem;color:var(--ash-400);"">{(ch.OwnerUserId == m.UserId ? "Owner" : "Member")}</div>
   </div>
+  {transferBtn}
   {removeBtn}
 </div>";
             }));
@@ -937,7 +1040,7 @@ namespace RelayChat.Web
     if(!filtered.length){{ list.innerHTML=''; empty.style.display=''; return; }}
     empty.style.display='none';
     list.innerHTML = filtered.map(function(u){{
-      return '<button class=""rail-item w-100 mb-1"" onclick=""inviteToChannel('+u.id+')"" style=""color:var(--ash-800);"">' +
+      return '<button type=""button"" class=""rail-item w-100 mb-1"" onclick=""inviteToChannel('+u.id+')"" style=""color:var(--ash-800);"">' +
         '<div class=""avatar"" style=""width:28px;height:28px;background:'+u.color+';font-size:.65rem;flex-shrink:0;"">'+u.initials+'</div>' +
         '<div style=""text-align:left;min-width:0;""><div style=""font-size:.8rem;font-weight:600;"">'+escHtml(u.name)+'</div>' +
         '<div style=""font-size:.72rem;color:var(--ash-500);"">@'+escHtml(u.username)+'</div></div></button>';
@@ -954,7 +1057,7 @@ namespace RelayChat.Web
             return $@"
 <div class=""info-panel-head"">
   <strong class=""font-display"" style=""font-size:.9rem;"">Channel Info</strong>
-  <button class=""icon-btn"" onclick=""toggleInfoPanel()"" aria-label=""Close"">
+  <button type=""button"" class=""icon-btn"" onclick=""toggleInfoPanel()"" aria-label=""Close channel info panel"">
     <svg width=""16"" height=""16"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.2""><path d=""M18 6 6 18M6 6l12 12""/></svg>
   </button>
 </div>
@@ -1409,35 +1512,71 @@ namespace RelayChat.Web
                     db.UserSettings.Add(settings);
                 }
 
-                bool.TryParse(Request.Form["hdnSettingEmailNotif"]    ?? "", out bool emailNotif);
-                bool.TryParse(Request.Form["hdnSettingReadReceipts"]  ?? "", out bool readReceipts);
-                bool.TryParse(Request.Form["hdnSettingTypingIndicator"] ?? "", out bool typingIndicator);
+                // ── Notifications ────────────────────────────────────────
+                if (bool.TryParse(Request.Form["hdnSettingToasts"],    out bool toasts))    settings.ToastNotifications = toasts;
+                if (bool.TryParse(Request.Form["hdnSettingSound"],     out bool sound))     settings.SoundAlerts        = sound;
+                if (bool.TryParse(Request.Form["hdnSettingMentions"],  out bool mentions))  settings.MentionsOnly       = mentions;
 
-                settings.EmailNotifications   = emailNotif;
-                settings.ShowReadReceipts     = readReceipts;
-                settings.ShowTypingIndicator  = typingIndicator;
-                settings.UpdatedAt            = DateTime.UtcNow;
+                // ── Appearance ───────────────────────────────────────────
+                string fs = Request.Form["hdnSettingFontSize"] ?? "";
+                if (fs == "0.85" || fs == "1" || fs == "1.18")   settings.FontSize   = fs;
+                if (bool.TryParse(Request.Form["hdnSettingCompact"],   out bool compact))   settings.CompactMode        = compact;
+
+                // ── Privacy ──────────────────────────────────────────────
+                if (bool.TryParse(Request.Form["hdnSettingReadReceipts"],   out bool readReceipts))   settings.ShowReadReceipts                 = readReceipts;
+                if (bool.TryParse(Request.Form["hdnSettingOnlineStatus"],   out bool onlineStatus))   settings.ShowOnlineStatus                 = onlineStatus;
+                if (bool.TryParse(Request.Form["hdnSettingPreviews"],       out bool previews))       settings.MessagePreviewsInNotifications   = previews;
+
+                // ── Legacy fields still stored ───────────────────────────
+                if (bool.TryParse(Request.Form["hdnSettingEmailNotif"],       out bool emailNotif))       settings.EmailNotifications  = emailNotif;
+                if (bool.TryParse(Request.Form["hdnSettingTypingIndicator"],  out bool typingIndicator))  settings.ShowTypingIndicator = typingIndicator;
+
+                settings.UpdatedAt = DateTime.UtcNow;
                 db.SaveChanges();
+
+                // Push updated values back to the hidden field so the JS
+                // seed block re-applies them without a full page reload.
+                hfUserSettings.Value = SerializeSettings(settings);
             }
-            upSettings.Update();
+
+            // Flash the "Saved" badge in the settings modal
+            ScriptManager.RegisterStartupScript(this, GetType(), "settingsSaved",
+                @"(function(){
+                    var b=document.getElementById('settingsSavedBadge');
+                    if(!b)return;
+                    b.style.display='block';
+                    clearTimeout(b._t);
+                    b._t=setTimeout(function(){b.style.display='none';},1800);
+                })();", true);
         }
 
         protected void btnUpdatePresence_Click(object sender, EventArgs e)
         {
-            if (!bool.TryParse(Request.Form["__EVENTARGUMENT"], out bool isOnline)) return;
+            if (!bool.TryParse(Request.Form["__EVENTARGUMENT"], out bool showOnlineStatus)) return;
 
-            CurrentUser.IsOnline = isOnline;
-            CurrentUser.LastSeenAt = DateTime.UtcNow;
-            _users.Update(CurrentUser);
+            using (var db = new Data.RelayChatDbContext())
+            {
+                var settings = db.UserSettings.FirstOrDefault(s => s.UserId == CurrentUser.UserId);
+                if (settings == null)
+                {
+                    settings = new UserSetting { UserId = CurrentUser.UserId };
+                    db.UserSettings.Add(settings);
+                }
+
+                settings.ShowOnlineStatus = showOnlineStatus;
+                settings.UpdatedAt = DateTime.UtcNow;
+                db.SaveChanges();
+            }
+
             upSettings.Update();
         }
 
         /* ── Logout ──────────────────────────────────────────────────── */
         protected void btnLogout_Click(object sender, EventArgs e)
         {
-            CurrentUser.IsOnline   = false;
-            CurrentUser.LastSeenAt = DateTime.UtcNow;
-            _users.Update(CurrentUser);
+            new UserPresenceRepository().SetSessionStatus(
+                CurrentUser.UserId, Session.SessionID, Request.UserHostAddress, false);
+            Session.Abandon();
             FormsAuthentication.SignOut();
             Response.Redirect("~/Login.aspx", true);
         }

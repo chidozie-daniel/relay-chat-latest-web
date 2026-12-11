@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Web;
 using System.Web.Security;
+using System.Web.Script.Serialization;
 using System.Web.SessionState;
 using RelayChat.Web.Data;
 using RelayChat.Web.Data.Repositories;
@@ -92,18 +93,41 @@ namespace RelayChat.Web
                 return;
             }
 
-            // ── Determine conversation / channel ─────────────────────────
-            int.TryParse(context.Request.Form["conversationId"], out int conversationId);
-            int.TryParse(context.Request.Form["channelId"],      out int channelId);
-
-            if (conversationId <= 0 && channelId <= 0)
+            string originalFileName = Path.GetFileName(file.FileName ?? "");
+            if (string.IsNullOrWhiteSpace(originalFileName) || originalFileName.Length > 255)
             {
-                Fail(response, 400, "No target conversation or channel specified.");
+                Fail(response, 400, "The file name is invalid or too long.");
                 return;
             }
 
-            // Basic membership / ownership check
-            if (channelId > 0)
+            // ── Determine conversation / channel ─────────────────────────
+            string rawConversationId = context.Request.Form["conversationId"];
+            string rawChannelId = context.Request.Form["channelId"];
+            bool hasConversation = !string.IsNullOrWhiteSpace(rawConversationId);
+            bool hasChannel = !string.IsNullOrWhiteSpace(rawChannelId);
+            int conversationId = 0;
+            int channelId = 0;
+
+            if (hasConversation == hasChannel ||
+                (hasConversation && (!int.TryParse(rawConversationId, out conversationId) || conversationId <= 0)) ||
+                (hasChannel && (!int.TryParse(rawChannelId, out channelId) || channelId <= 0)))
+            {
+                Fail(response, 400, "Specify exactly one valid conversation or channel.");
+                return;
+            }
+
+            if (hasConversation)
+            {
+                var conversation = new ConversationRepository().GetById(conversationId);
+                if (conversation == null ||
+                    (conversation.UserAId != currentUser.UserId &&
+                     conversation.UserBId != currentUser.UserId))
+                {
+                    Fail(response, 403, "You are not a participant in that conversation.");
+                    return;
+                }
+            }
+            else
             {
                 var channelRepo = new ChannelRepository();
                 if (!channelRepo.IsMember(channelId, currentUser.UserId))
@@ -118,49 +142,85 @@ namespace RelayChat.Web
             if (!Directory.Exists(uploadDir))
                 Directory.CreateDirectory(uploadDir);
 
-            string safeName  = Path.GetFileNameWithoutExtension(file.FileName ?? "file")
+            string safeName  = Path.GetFileNameWithoutExtension(originalFileName)
                                    .Replace("..", "").Replace("/", "").Replace("\\", "");
+            safeName = System.Text.RegularExpressions.Regex.Replace(safeName, @"[^a-zA-Z0-9_-]", "_");
             if (safeName.Length > 60) safeName = safeName.Substring(0, 60);
 
             string uniqueName = $"{DateTime.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}_{safeName}{ext}";
             string diskPath   = Path.Combine(uploadDir, uniqueName);
 
-            file.SaveAs(diskPath);
-
-            // ── Persist Message + Attachment rows ────────────────────────
             var message = new Message
             {
                 SenderUserId   = currentUser.UserId,
                 ConversationId = conversationId > 0 ? (int?)conversationId : null,
                 ChannelId      = channelId > 0      ? (int?)channelId      : null,
-                Body           = $"[Attachment: {file.FileName}]",
+                Body           = $"[Attachment: {originalFileName}]",
                 SentAt         = DateTime.UtcNow
             };
 
-            var msgRepo = new MessageRepository();
-            msgRepo.Add(message);
-            // EF updates message.MessageId in-place after SaveChanges
-
-            var attachment = new Attachment
+            try
             {
-                MessageId     = message.MessageId,
-                FileName      = Path.GetFileName(file.FileName ?? uniqueName),
-                ContentType   = file.ContentType ?? "application/octet-stream",
-                FileSize      = file.ContentLength,
-                StoragePath   = uniqueName,
-                FileExtension = ext,
-                UploadedAt    = DateTime.UtcNow
-            };
+                file.SaveAs(diskPath);
 
-            using (var db = new RelayChatDbContext())
+                using (var db = new RelayChatDbContext())
+                using (var transaction = db.Database.BeginTransaction())
+                {
+                    db.Messages.Add(message);
+                    db.SaveChanges();
+
+                    if (message.ConversationId.HasValue)
+                    {
+                        var hidden = db.HiddenConversations
+                            .Where(hc => hc.ConversationId == message.ConversationId.Value)
+                            .ToList();
+                        if (hidden.Count > 0)
+                        {
+                            db.HiddenConversations.RemoveRange(hidden);
+                            db.SaveChanges();
+                        }
+                    }
+
+                    db.Attachments.Add(new Attachment
+                    {
+                        MessageId = message.MessageId,
+                        FileName = originalFileName,
+                        ContentType = string.IsNullOrWhiteSpace(file.ContentType) || file.ContentType.Length > 100
+                            ? "application/octet-stream"
+                            : file.ContentType,
+                        FileSize = file.ContentLength,
+                        StoragePath = uniqueName,
+                        FileExtension = ext,
+                        UploadedAt = DateTime.UtcNow
+                    });
+                    db.SaveChanges();
+                    transaction.Commit();
+                }
+            }
+            catch
             {
-                db.Attachments.Add(attachment);
-                db.SaveChanges();
+                try
+                {
+                    if (File.Exists(diskPath))
+                        File.Delete(diskPath);
+                }
+                catch (IOException cleanupError)
+                {
+                    System.Diagnostics.Trace.TraceError(
+                        "Could not remove incomplete attachment upload {0}: {1}", diskPath, cleanupError);
+                }
+                catch (UnauthorizedAccessException cleanupError)
+                {
+                    System.Diagnostics.Trace.TraceError(
+                        "Could not remove incomplete attachment upload {0}: {1}", diskPath, cleanupError);
+                }
+
+                throw;
             }
 
             // ── Respond ──────────────────────────────────────────────────
             response.StatusCode = 200;
-            response.Write($"{{\"ok\":true,\"fileName\":{JsonStr(file.FileName ?? uniqueName)}," +
+            response.Write($"{{\"ok\":true,\"fileName\":{JsonStr(originalFileName)}," +
                            $"\"size\":{file.ContentLength}}}");
         }
 
@@ -173,6 +233,6 @@ namespace RelayChat.Web
         }
 
         private static string JsonStr(string s) =>
-            "\"" + (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            new JavaScriptSerializer().Serialize(s ?? string.Empty);
     }
 }

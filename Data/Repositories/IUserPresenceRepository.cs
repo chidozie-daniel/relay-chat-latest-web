@@ -9,5 +9,7 @@ namespace RelayChat.Web.Data.Repositories
         void Update(UserPresence presence);
         void Remove(int userId);
         System.Collections.Generic.List<UserPresence> GetOnlineUsers();
+        void SetSessionStatus(int userId, string sessionId, string ipAddress, bool online);
+        void RefreshExpiredSessions();
     }
 }

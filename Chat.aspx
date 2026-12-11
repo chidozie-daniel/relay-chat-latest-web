@@ -20,8 +20,8 @@
 <asp:HiddenField ID="hfCurrentUserInitials" runat="server" />
 <asp:HiddenField ID="hfCurrentUserColor"    runat="server" />
 <asp:HiddenField ID="hfCurrentUserRole"     runat="server" />
-<asp:HiddenField ID="hfSelectedConvoType"   runat="server" />
-<asp:HiddenField ID="hfSelectedConvoId"     runat="server" />
+<asp:HiddenField ID="hfSelectedConvoType"   runat="server" EnableViewState="false" />
+<asp:HiddenField ID="hfSelectedConvoId"     runat="server" EnableViewState="false" />
 <asp:HiddenField ID="hfUserSettings"        runat="server" />
 <!-- Hidden postback button — triggered by JS selectConvo() to load a conversation -->
 <asp:Button ID="btnLoadConvo"           runat="server" style="display:none;" OnClick="btnLoadConvo_Click"           CausesValidation="false" />
@@ -45,6 +45,9 @@
 <asp:Button ID="btnAddChannelMember"    runat="server" style="display:none;" OnClick="btnAddChannelMember_Click"    CausesValidation="false" />
 <!-- Hidden postback button — triggered by JS removeChannelMember() -->
 <asp:Button ID="btnRemoveChannelMember" runat="server" style="display:none;" OnClick="btnRemoveChannelMember_Click" CausesValidation="false" />
+<asp:Button ID="btnHideConversation"    runat="server" style="display:none;" OnClick="btnHideConversation_Click" CausesValidation="false" />
+<asp:Button ID="btnLeaveChannel"       runat="server" style="display:none;" OnClick="btnLeaveChannel_Click" CausesValidation="false" />
+<asp:Button ID="btnTransferChannelOwner" runat="server" style="display:none;" OnClick="btnTransferChannelOwner_Click" CausesValidation="false" />
 <asp:LinkButton ID="btnMarkAllRead"     runat="server" style="display:none;" OnClick="btnMarkAllRead_Click"         CausesValidation="false" />
 <asp:Button ID="btnUpdatePresence"      runat="server" style="display:none;" OnClick="btnUpdatePresence_Click"      CausesValidation="false" />
 <asp:Button ID="btnSaveUserSettings"    runat="server" style="display:none;" OnClick="btnSaveUserSettings_Click"    CausesValidation="false" />
@@ -107,8 +110,8 @@
                 data-unread="<%# Eval("UnreadCount") %>"
                 onclick="selectConvo('dm', <%# Eval("ConversationId") %>); return false;">
                 <div class="avatar-wrap">
-                  <div class="avatar" style="width:36px;height:36px;background:<%# Eval("OtherUser.AvatarColor") %>;font-size:.85rem;">
-                    <%# Eval("OtherUser.GetInitials()") %>
+                  <div class="avatar" style="width:36px;height:36px;background:<%# Eval("OtherUserColor") %>;font-size:.85rem;">
+                    <%# Eval("OtherUserInitials") %>
                   </div>
                   <span class="presence <%# (bool)Eval("OtherUser.IsOnline") ? "online" : "offline" %>"></span>
                 </div>
@@ -159,6 +162,7 @@
       </ContentTemplate>
       <Triggers>
         <asp:AsyncPostBackTrigger ControlID="btnLoadConvo" EventName="Click" />
+        <asp:AsyncPostBackTrigger ControlID="btnSend"      EventName="Click" />
       </Triggers>
     </asp:UpdatePanel>
 
@@ -269,6 +273,7 @@
       </ContentTemplate>
       <Triggers>
         <asp:AsyncPostBackTrigger ControlID="btnLoadConvo" EventName="Click" />
+        <asp:AsyncPostBackTrigger ControlID="btnSend"      EventName="Click" />
       </Triggers>
     </asp:UpdatePanel>
 
@@ -415,7 +420,7 @@
                     <asp:LinkButton ID="btnSelectUser" runat="server" CssClass="rail-item w-100 mb-1"
                         CommandName="StartDM" CommandArgument='<%# Eval("UserId") %>'
                         style="color:var(--ash-800);" CausesValidation="false">
-                      <%# BuildUserSearchItem(Eval("DisplayName").ToString(), Eval("Username").ToString(), Eval("GetInitials()").ToString(), Eval("GetAvatarColor()").ToString(), (bool)Eval("IsOnline")) %>
+                      <%# BuildUserSearchItem(Eval("DisplayName").ToString(), Eval("Username").ToString(), ((RelayChat.Web.Models.User)Container.DataItem).GetInitials(), ((RelayChat.Web.Models.User)Container.DataItem).GetAvatarColor(), (bool)Eval("IsOnline")) %>
                     </asp:LinkButton>
                   </ItemTemplate>
                 </asp:Repeater>
@@ -461,7 +466,7 @@
           <button type="button" class="settings-tab-btn" data-tab="appearance">Appearance</button>
           <button type="button" class="settings-tab-btn" data-tab="privacy">Privacy</button>
         </div>
-        <div class="settings-content p-4">
+        <div class="settings-content p-4" style="position:relative;">
           <button type="button" class="btn-close float-end" data-bs-dismiss="modal"></button>
 
           <!-- Profile panel -->
@@ -545,6 +550,9 @@
               <button type="button" class="relay-switch on" id="swPreviews" data-toggle="previews"></button>
             </div>
           </div>
+
+          <!-- Shared save indicator (shown briefly after any setting is persisted) -->
+          <div id="settingsSavedBadge" style="display:none;position:absolute;bottom:1.2rem;right:1.5rem;background:var(--pulse-500);color:#fff;font-size:.75rem;font-family:var(--font-display);font-weight:700;padding:.35rem .8rem;border-radius:var(--r-pill);box-shadow:var(--shadow-sm);">✓ Saved</div>
 
         </div>
       </div>
@@ -660,6 +668,33 @@ function saveUserSettings() {
         console.warn('Unable to save Relay settings.', error);
     }
 }
+/* ── Persist settings to the server via hidden-field postback ──────── */
+function saveSettingsToServer() {
+    var form = document.getElementById('form1');
+    if (!form) return;
+    var fields = {
+        hdnSettingToasts:        String(!!userSettings.toasts),
+        hdnSettingSound:         String(!!userSettings.sound),
+        hdnSettingMentions:      String(!!userSettings.mentions),
+        hdnSettingFontSize:      String(userSettings.fontSize || '1'),
+        hdnSettingCompact:       String(!!userSettings.compact),
+        hdnSettingReadReceipts:  String(!!userSettings.receipts),
+        hdnSettingOnlineStatus:  String(!!userSettings.onlinestatus),
+        hdnSettingPreviews:      String(!!userSettings.previews)
+    };
+    Object.keys(fields).forEach(function(name) {
+        // Reuse existing hidden input or create a new one
+        var hf = form.querySelector('input[name="' + name + '"]');
+        if (!hf) {
+            hf = document.createElement('input');
+            hf.type = 'hidden';
+            hf.name = name;
+            form.appendChild(hf);
+        }
+        hf.value = fields[name];
+    });
+    __doPostBack('<%= btnSaveUserSettings.UniqueID %>', '');
+}
 function applyUserSettings() {
     document.querySelectorAll('.relay-switch[data-toggle]').forEach(function(sw) {
         sw.classList.toggle('on', !!userSettings[sw.dataset.toggle]);
@@ -669,7 +704,6 @@ function applyUserSettings() {
     document.body.classList.toggle('hide-receipts', !readReceiptsEnabled);
     document.body.classList.toggle('compact-mode', !!userSettings.compact);
     document.body.classList.toggle('mentions-only', !!userSettings.mentions);
-    updateOwnPresenceUI(!!userSettings.onlinestatus);
     document.documentElement.style.setProperty('--chat-font-scale', userSettings.fontSize);
     document.querySelectorAll('[data-size]').forEach(function(button) {
         var selected = button.dataset.size === userSettings.fontSize;
@@ -691,6 +725,32 @@ function activateConvoUI(type, id) {
         if (convoCol) convoCol.classList.add('show-mobile');
     }
 }
+function clearConversationUI() {
+    activeType = null;
+    activeId = null;
+    var title = document.getElementById('convoTitle');
+    var subtitle = document.getElementById('convoSubtitle');
+    var avatar = document.getElementById('convoAvatarWrap');
+    var actions = document.getElementById('convoActions');
+    var composer = document.getElementById('composerWrap');
+    var infoPanel = document.getElementById('infoPanel');
+    var searchBar = document.getElementById('inConvoSearchBar');
+    if (title) title.textContent = 'Select a conversation';
+    if (subtitle) subtitle.textContent = 'Choose a DM or channel to get started';
+    if (avatar) avatar.innerHTML = '';
+    if (actions) actions.innerHTML = '';
+    if (composer) composer.style.display = 'none';
+    if (infoPanel) infoPanel.classList.remove('show');
+    if (searchBar) searchBar.classList.add('d-none');
+    var searchInput = document.getElementById('inConvoSearchInput');
+    if (searchInput) searchInput.value = '';
+    var rail = document.getElementById('rail');
+    var convoCol = document.getElementById('convoCol');
+    if (window.innerWidth <= 900) {
+        if (rail) rail.classList.remove('hide-mobile');
+        if (convoCol) convoCol.classList.remove('show-mobile');
+    }
+}
 function closeNewConvoModal() {
     var modal = document.getElementById('newConvoModal');
     if (modal) bootstrap.Modal.getOrCreateInstance(modal).hide();
@@ -702,11 +762,15 @@ if (window.pendingConvoActivation) {
 }
 function selectConvo(type, id) {
     activateConvoUI(type, id);
-    showMessageSkeleton();
 
-    document.getElementById('<%= hfSelectedConvoType.ClientID %>').value = type;
-    document.getElementById('<%= hfSelectedConvoId.ClientID %>').value = id;
-    __doPostBack('<%= btnLoadConvo.UniqueID %>', type + '_' + id);
+    // Keep the selection in the hidden fields. The Button's event argument
+    // must remain empty for ASP.NET event validation.
+    var hfType = document.getElementById('<%= hfSelectedConvoType.ClientID %>');
+    var hfId   = document.getElementById('<%= hfSelectedConvoId.ClientID %>');
+    if (hfType) hfType.value = type;
+    if (hfId)   hfId.value   = String(id);
+
+    __doPostBack('<%= btnLoadConvo.UniqueID %>', '');
 }
 
 /* ── Convo header action bar ─────────────────────────────────────────── */
@@ -716,22 +780,28 @@ function renderConvoActions(type, id) {
     var isPinned = !!pinnedConvos[key];
     var isChannel = type === 'channel';
     document.getElementById('convoActions').innerHTML =
-        '<button class="icon-btn" id="searchInConvoBtn" title="Search in conversation">' +
+        '<button type="button" class="icon-btn" id="searchInConvoBtn" title="Search in conversation">' +
           '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>' +
-        '<button class="icon-btn" id="infoPanelBtn" title="Contact / channel info">' +
+        '<button type="button" class="icon-btn" id="infoPanelBtn" title="Contact / channel info" aria-controls="infoPanel" aria-expanded="false">' +
           '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></button>' +
         '<div class="dropdown">' +
-          '<button class="icon-btn" data-bs-toggle="dropdown" aria-label="More options">' +
+          '<button type="button" class="icon-btn" data-bs-toggle="dropdown" aria-label="More options">' +
             '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button>' +
           '<ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">' +
-            '<li><button class="dropdown-item" id="muteConvoBtn">' + (isMuted ? 'Unmute conversation' : 'Mute conversation') + '</button></li>' +
-            '<li><button class="dropdown-item" id="pinConvoBtn">' + (isPinned ? 'Unpin conversation' : 'Pin conversation') + '</button></li>' +
-            '<li><button class="dropdown-item text-danger" id="leaveConvoBtn">' + (isChannel ? 'Leave channel' : 'Delete conversation') + '</button></li>' +
+            '<li><button type="button" class="dropdown-item" id="muteConvoBtn">' + (isMuted ? 'Unmute conversation' : 'Mute conversation') + '</button></li>' +
+            '<li><button type="button" class="dropdown-item" id="pinConvoBtn">' + (isPinned ? 'Unpin conversation' : 'Pin conversation') + '</button></li>' +
+            '<li><button type="button" class="dropdown-item text-danger" id="leaveConvoBtn">' + (isChannel ? 'Leave channel' : 'Hide conversation') + '</button></li>' +
           '</ul>' +
         '</div>';
 
+    var infoPanel = document.getElementById('infoPanel');
+    var infoPanelBtn = document.getElementById('infoPanelBtn');
+    var infoPanelOpen = !!(infoPanel && infoPanel.classList.contains('show'));
+    infoPanelBtn.classList.toggle('active', infoPanelOpen);
+    infoPanelBtn.setAttribute('aria-expanded', infoPanelOpen ? 'true' : 'false');
+
     document.getElementById('searchInConvoBtn').addEventListener('click', toggleInConvoSearch);
-    document.getElementById('infoPanelBtn').addEventListener('click', toggleInfoPanel);
+    infoPanelBtn.addEventListener('click', toggleInfoPanel);
     document.getElementById('muteConvoBtn').addEventListener('click', function() {
         mutedConvos[key] = !mutedConvos[key];
         showToast(mutedConvos[key] ? 'Muted' : 'Unmuted',
@@ -747,10 +817,13 @@ function renderConvoActions(type, id) {
         renderConvoActions(type, id);
     });
     document.getElementById('leaveConvoBtn').addEventListener('click', function() {
-        var verb = isChannel ? 'leave this channel' : 'delete this conversation';
-        if (confirm('Are you sure you want to ' + verb + '? This cannot be undone.')) {
-            showToast(isChannel ? 'Left channel' : 'Conversation deleted', 'Removed from your list.');
-        }
+        var prompt = isChannel
+            ? 'Leave this channel? You will need an invitation to rejoin.'
+            : 'Hide this conversation from your list? You can start it again later.';
+        if (confirm(prompt))
+            __doPostBack(
+                isChannel ? '<%= btnLeaveChannel.UniqueID %>' : '<%= btnHideConversation.UniqueID %>',
+                '');
     });
 }
 
@@ -879,6 +952,13 @@ function showMessageSkeleton() {
             '<div class="skel-bubble skel-pulse" style="width:' + w + 'px;"></div></div>';
     }).join('');
     scroll.innerHTML = rows;
+}
+function showMessageLoadError() {
+    var scroll = document.getElementById('msgScroll');
+    if (!scroll) return;
+    scroll.innerHTML = '<div role="alert" class="empty-state" style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:240px;text-align:center;">' +
+        '<p style="color:var(--ash-800);font-weight:600;font-size:.95rem;margin-bottom:.25rem;">Unable to load messages.</p>' +
+        '<p style="color:var(--ash-500);font-size:.85rem;">Select this conversation again to retry.</p></div>';
 }
 
 /* ── Notification tray ──────────────────────────────────────────────── */
@@ -1044,9 +1124,14 @@ function checkForNewNotifications() {
 
 /* ── Info panel toggle ──────────────────────────────────────────────── */
 function toggleInfoPanel() {
-    document.getElementById('infoPanel').classList.toggle('show');
+    var panel = document.getElementById('infoPanel');
+    if (!panel) return;
+    var isOpen = panel.classList.toggle('show');
     var btn = document.getElementById('infoPanelBtn');
-    if (btn) btn.classList.toggle('active');
+    if (btn) {
+        btn.classList.toggle('active', isOpen);
+        btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
 }
 
 /* ── Back button (mobile) ───────────────────────────────────────────── */
@@ -1076,12 +1161,10 @@ document.querySelectorAll('.relay-switch[data-toggle]').forEach(function(sw) {
         userSettings[key] = !userSettings[key];
         saveUserSettings();
         applyUserSettings();
+        saveSettingsToServer();
 
         if (key === 'sound' && userSettings.sound) {
             ensureAudioContext();
-        }
-        if (key === 'onlinestatus') {
-            __doPostBack('<%= btnUpdatePresence.UniqueID %>', userSettings.onlinestatus ? 'true' : 'false');
         }
         if (key === 'previews' && userSettings.previews) {
             requestBrowserNotificationPermission();
@@ -1105,6 +1188,7 @@ document.querySelectorAll('[data-size]').forEach(function(btn) {
         userSettings.fontSize = btn.dataset.size;
         saveUserSettings();
         applyUserSettings();
+        saveSettingsToServer();
     });
 });
 
@@ -1412,6 +1496,11 @@ function removeChannelMember(userId) {
     appendHidden(document.getElementById('form1'), 'hdnRemoveMemberUserId', userId);
     __doPostBack('<%= btnRemoveChannelMember.UniqueID %>', '');
 }
+function transferChannelOwnership(userId) {
+    if (!confirm('Transfer channel ownership to this member? You will remain a member but lose owner controls.')) return;
+    appendHidden(document.getElementById('form1'), 'hdnTransferOwnerUserId', userId);
+    __doPostBack('<%= btnTransferChannelOwner.UniqueID %>', '');
+}
 
 /* ── Utility: append a temporary hidden input to the form ───────────── */
 function appendHidden(form, name, value) {
@@ -1421,8 +1510,7 @@ function appendHidden(form, name, value) {
 }
 
 /* ── Presence heartbeat ─────────────────────────────────────────────── */
-// Sends a heartbeat every 25 s while the tab is visible.
-// On page-hide / beforeunload sends an "offline" signal.
+// Refreshes this authenticated session's presence while the page is active.
 var _presenceUrl = '<%= ResolveUrl("~/PresenceHandler.ashx") %>';
 
 function sendPresence(action) {
@@ -1430,6 +1518,20 @@ function sendPresence(action) {
     fd.append('action', action);
     var xhr = new XMLHttpRequest();
     xhr.open('POST', _presenceUrl, true);
+    if (action === 'heartbeat') {
+        xhr.onload = function() {
+            var active = false;
+            try {
+                active = xhr.status >= 200 && xhr.status < 300 && JSON.parse(xhr.responseText).ok === true;
+            } catch (error) {
+                console.warn('Presence heartbeat returned an invalid response.', error);
+            }
+            updateOwnPresenceUI(active);
+        };
+        xhr.onerror = function() {
+            updateOwnPresenceUI(false);
+        };
+    }
     xhr.send(fd);
 }
 
@@ -1441,12 +1543,10 @@ setInterval(function() {
     if (!document.hidden) sendPresence('heartbeat');
 }, 25000);
 
-// Mark offline when tab is hidden or page is closed
+// A hidden tab is still part of the authenticated session; only refresh when visible.
 document.addEventListener('visibilitychange', function() {
-    sendPresence(document.hidden ? 'offline' : 'heartbeat');
+    if (!document.hidden) sendPresence('heartbeat');
 });
-window.addEventListener('beforeunload', function() { sendPresence('offline'); });
-window.addEventListener('pagehide',     function() { sendPresence('offline'); });
 
 /* ── Typing indicator ───────────────────────────────────────────────── */
 // Detects keystrokes in the composer, sends a typing signal to the server,
@@ -1541,7 +1641,30 @@ function updateTypingUI(names) {
 
 // Re-wire typing indicator after every UpdatePanel refresh
 if (typeof Sys !== 'undefined') {
-    Sys.WebForms.PageRequestManager.getInstance().add_endRequest(function() {
+    var _pgr = Sys.WebForms.PageRequestManager.getInstance();
+
+    // Track whether the in-flight postback is a conversation load.
+    // Only show the skeleton for btnLoadConvo — other async postbacks
+    // (timer tick, settings save, reactions, etc.) must not leave the
+    // skeleton sitting in place if upMessages was not refreshed.
+    var _loadingConvo = false;
+
+    _pgr.add_beginRequest(function(sender, args) {
+        var trigger = args.get_postBackElement();
+        // trigger is null for Timer postbacks; for __doPostBack calls it's the
+        // element whose name == __EVENTTARGET, which for btnLoadConvo is 'btnLoadConvo'.
+        var loadConvoName = '<%= btnLoadConvo.UniqueID %>';
+        _loadingConvo = !!(trigger && (trigger.name === loadConvoName || trigger.id === loadConvoName));
+        if (_loadingConvo) showMessageSkeleton();
+    });
+
+    _pgr.add_endRequest(function(sender, args) {
+        var loadFailed = _loadingConvo && args.get_error();
+        _loadingConvo = false;
+        if (loadFailed) {
+            showMessageLoadError();
+            args.set_errorHandled(true);
+        }
         wireTypingIndicator();
         afterAjaxRefresh();
     });
@@ -1738,13 +1861,24 @@ refreshRailView();
     if (!hf || !hf.value) return;
     try {
         var serverSettings = JSON.parse(hf.value);
-        // Only apply keys the server knows about — don't clobber localStorage-only keys
-        var merge = {
-            receipts:        serverSettings.showReadReceipts,
-            toasts:          serverSettings.pushNotifications
+        // Map every server key to the corresponding userSettings key
+        var mapping = {
+            toasts:          serverSettings.toasts,
+            sound:           serverSettings.sound,
+            mentions:        serverSettings.mentions,
+            receipts:        serverSettings.receipts,
+            compact:         serverSettings.compact,
+            onlinestatus:    serverSettings.onlinestatus,
+            previews:        serverSettings.previews,
+            fontSize:        serverSettings.fontSize
         };
-        Object.keys(merge).forEach(function(k) {
-            if (typeof merge[k] === 'boolean') userSettings[k] = merge[k];
+        Object.keys(mapping).forEach(function(k) {
+            var v = mapping[k];
+            if (k === 'fontSize') {
+                if (v === '0.85' || v === '1' || v === '1.18') userSettings[k] = v;
+            } else if (typeof v === 'boolean') {
+                userSettings[k] = v;
+            }
         });
         saveUserSettings();
     } catch(e) {}

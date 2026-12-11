@@ -34,7 +34,6 @@ C:\Users\HP LAPTOP\Documents\relay-chat-latest-web\obj\Debug\RelayCha.2828D3B2.U
 C:\Users\HP LAPTOP\Documents\relay-chat-latest-web\obj\Debug\RelayChat.Web.dll
 C:\Users\HP LAPTOP\Documents\relay-chat-latest-web\obj\Debug\RelayChat.Web.pdb
 C:\Users\HP LAPTOP\Documents\relay-chat-latest-web\bin\RelayChat.Web.dll.config
-E:\Documents\5th semester Projects\relay-chat-latest-web\bin\RelayChat.Web.dll.config
 E:\Documents\5th semester Projects\relay-chat-latest-web\bin\RelayChat.Web.dll
 E:\Documents\5th semester Projects\relay-chat-latest-web\bin\RelayChat.Web.pdb
 E:\Documents\5th semester Projects\relay-chat-latest-web\bin\EntityFramework.dll

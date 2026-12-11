@@ -13,6 +13,9 @@ namespace RelayChat.Web.Models
         [Required]
         public int UserId { get; set; }
 
+        [MaxLength(64)]
+        public string SessionKey { get; set; }
+
         [Required, MaxLength(20)]
         public string Status { get; set; } = "Offline";
 

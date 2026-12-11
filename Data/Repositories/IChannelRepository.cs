@@ -13,6 +13,7 @@ namespace RelayChat.Web.Data.Repositories
         void Delete(int channelId);
         void AddMember(int channelId, int userId);
         void RemoveMember(int channelId, int userId);
+        bool TransferOwnership(int channelId, int currentOwnerId, int newOwnerId);
         bool IsMember(int channelId, int userId);
     }
 }

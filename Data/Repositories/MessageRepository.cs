@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.SqlClient;
 using System.Linq;
 using RelayChat.Web.Models;
 
@@ -35,6 +36,59 @@ namespace RelayChat.Web.Data.Repositories
                     .ToList();
         }
 
+        public void MarkConversationRead(int conversationId, int userId)
+        {
+            using (var db = new RelayChatDbContext())
+                db.Database.ExecuteSqlCommand(
+                    @"UPDATE dbo.Messages
+                      SET IsRead = 1
+                      WHERE ConversationId = @conversationId
+                        AND SenderUserId <> @userId
+                        AND IsRead = 0",
+                    new SqlParameter("@conversationId", conversationId),
+                    new SqlParameter("@userId", userId));
+        }
+
+        public void MarkChannelRead(int channelId, int userId)
+        {
+            using (var db = new RelayChatDbContext())
+                db.Database.ExecuteSqlCommand(
+                    @"UPDATE dbo.Messages
+                      SET IsRead = 1
+                      WHERE ChannelId = @channelId
+                        AND SenderUserId <> @userId
+                        AND IsRead = 0",
+                    new SqlParameter("@channelId", channelId),
+                    new SqlParameter("@userId", userId));
+        }
+
+        public void MarkAllRead(int userId)
+        {
+            using (var db = new RelayChatDbContext())
+                db.Database.ExecuteSqlCommand(
+                    @"UPDATE m
+                      SET IsRead = 1
+                      FROM dbo.Messages AS m
+                      WHERE m.IsRead = 0
+                        AND m.SenderUserId <> @userId
+                        AND (
+                            (m.ConversationId IS NOT NULL AND EXISTS (
+                                SELECT 1
+                                FROM dbo.Conversations AS c
+                                WHERE c.ConversationId = m.ConversationId
+                                  AND (c.UserAId = @userId OR c.UserBId = @userId)
+                            ))
+                            OR
+                            (m.ChannelId IS NOT NULL AND EXISTS (
+                                SELECT 1
+                                FROM dbo.ChannelMembers AS cm
+                                WHERE cm.ChannelId = m.ChannelId
+                                  AND cm.UserId = @userId
+                            ))
+                        )",
+                    new SqlParameter("@userId", userId));
+        }
+
         public List<Message> GetReplies(int parentMessageId)
         {
             using (var db = new RelayChatDbContext())
@@ -48,9 +102,24 @@ namespace RelayChat.Web.Data.Repositories
         public void Add(Message message)
         {
             using (var db = new RelayChatDbContext())
+            using (var transaction = db.Database.BeginTransaction())
             {
                 db.Messages.Add(message);
                 db.SaveChanges();
+
+                if (message.ConversationId.HasValue)
+                {
+                    var hidden = db.HiddenConversations
+                        .Where(hc => hc.ConversationId == message.ConversationId.Value)
+                        .ToList();
+                    if (hidden.Count > 0)
+                    {
+                        db.HiddenConversations.RemoveRange(hidden);
+                        db.SaveChanges();
+                    }
+                }
+
+                transaction.Commit();
             }
         }
 

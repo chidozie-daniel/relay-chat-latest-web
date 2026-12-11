@@ -32,6 +32,17 @@ namespace RelayChat.Web.Data
 
         protected override void Seed(RelayChatDbContext context)
         {
+            context.Database.ExecuteSqlCommand(
+                @"IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                                 WHERE object_id = OBJECT_ID(N'dbo.Users')
+                                   AND name = N'IX_Username')
+                  CREATE UNIQUE INDEX [IX_Username] ON [dbo].[Users] ([Username])");
+            context.Database.ExecuteSqlCommand(
+                @"IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                                 WHERE object_id = OBJECT_ID(N'dbo.Users')
+                                   AND name = N'IX_Email')
+                  CREATE UNIQUE INDEX [IX_Email] ON [dbo].[Users] ([Email])");
+
             // Only seed the admin user if no users exist yet
             if (!context.Users.Any())
             {

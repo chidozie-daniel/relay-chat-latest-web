@@ -57,6 +57,9 @@ namespace RelayChat.Web
             }
 
             // Sign the user in immediately after registration
+            Session["PresenceUserId"] = result.User.UserId;
+            new UserPresenceRepository().SetSessionStatus(
+                result.User.UserId, Session.SessionID, Request.UserHostAddress, true);
             FormsAuthentication.SetAuthCookie(result.User.Username, false);
             Response.Redirect("~/Chat.aspx", true);
         }

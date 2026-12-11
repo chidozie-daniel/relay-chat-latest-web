@@ -12,6 +12,7 @@ namespace RelayChat.Web.Data
 
         public DbSet<User> Users { get; set; }
         public DbSet<Conversation> Conversations { get; set; }
+        public DbSet<HiddenConversation> HiddenConversations { get; set; }
         public DbSet<Channel> Channels { get; set; }
         public DbSet<ChannelMember> ChannelMembers { get; set; }
         public DbSet<Message> Messages { get; set; }
@@ -31,6 +32,14 @@ namespace RelayChat.Web.Data
         {
             base.OnModelCreating(modelBuilder);
 
+            modelBuilder.Entity<User>()
+                .HasIndex(u => u.Username)
+                .IsUnique();
+
+            modelBuilder.Entity<User>()
+                .HasIndex(u => u.Email)
+                .IsUnique();
+
             // Disable cascade delete on Conversation → User (both FK on same table)
             modelBuilder.Entity<Conversation>()
                 .HasRequired(c => c.UserA)
@@ -43,6 +52,22 @@ namespace RelayChat.Web.Data
                 .WithMany()
                 .HasForeignKey(c => c.UserBId)
                 .WillCascadeOnDelete(false);
+
+            modelBuilder.Entity<HiddenConversation>()
+                .HasIndex(hc => new { hc.UserId, hc.ConversationId })
+                .IsUnique();
+
+            modelBuilder.Entity<HiddenConversation>()
+                .HasRequired(hc => hc.User)
+                .WithMany()
+                .HasForeignKey(hc => hc.UserId)
+                .WillCascadeOnDelete(true);
+
+            modelBuilder.Entity<HiddenConversation>()
+                .HasRequired(hc => hc.Conversation)
+                .WithMany()
+                .HasForeignKey(hc => hc.ConversationId)
+                .WillCascadeOnDelete(true);
 
             // Disable cascade delete on Channel → Owner
             modelBuilder.Entity<Channel>()
@@ -85,7 +110,11 @@ namespace RelayChat.Web.Data
                 .HasForeignKey(ub => ub.BlockedUserId)
                 .WillCascadeOnDelete(false);
 
-            // UserPresence → User: one-to-one (unique FK), cascade delete
+            // Each authenticated session gets its own presence row.
+            modelBuilder.Entity<UserPresence>()
+                .HasIndex(up => up.SessionKey);
+
+            // UserPresence → User: cascade delete
             modelBuilder.Entity<UserPresence>()
                 .HasRequired(up => up.User)
                 .WithMany()

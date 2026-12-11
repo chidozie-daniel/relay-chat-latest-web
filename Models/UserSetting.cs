@@ -31,6 +31,31 @@ namespace RelayChat.Web.Models
         [MaxLength(20)]
         public string MessageDisplay { get; set; } = "comfortable";
 
+        // ── Notification panel ───────────────────────────────────────────
+        /// <summary>Show in-app toast popups for new messages.</summary>
+        public bool ToastNotifications { get; set; } = true;
+
+        /// <summary>Play a sound for new messages.</summary>
+        public bool SoundAlerts { get; set; } = false;
+
+        /// <summary>Only notify for @mentions in channels (not every message).</summary>
+        public bool MentionsOnly { get; set; } = false;
+
+        // ── Appearance panel ─────────────────────────────────────────────
+        /// <summary>Chat font scale: "0.85", "1", or "1.18".</summary>
+        [MaxLength(5)]
+        public string FontSize { get; set; } = "1";
+
+        /// <summary>Compact mode — tighter message spacing.</summary>
+        public bool CompactMode { get; set; } = false;
+
+        // ── Privacy panel ────────────────────────────────────────────────
+        /// <summary>Show online status (presence dot) to others.</summary>
+        public bool ShowOnlineStatus { get; set; } = true;
+
+        /// <summary>Include message text in browser (desktop) notifications.</summary>
+        public bool MessagePreviewsInNotifications { get; set; } = true;
+
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
         [ForeignKey("UserId")]

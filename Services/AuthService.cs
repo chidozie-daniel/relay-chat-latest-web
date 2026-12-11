@@ -1,4 +1,6 @@
 using System;
+using System.Data.Entity.Infrastructure;
+using System.Text.RegularExpressions;
 using RelayChat.Web.Data.Repositories;
 using RelayChat.Web.Models;
 
@@ -54,8 +56,18 @@ namespace RelayChat.Web.Services
             var normalizedEmail = email.Trim();
             var normalizedDisplayName = displayName.Trim();
 
-            if (!normalizedEmail.Contains("@"))
+            if (!Regex.IsMatch(normalizedUsername, @"\A[a-zA-Z0-9._-]{3,50}\z"))
+                return AuthResult.Failure("Username must be 3–50 characters: letters, numbers, dots, hyphens, or underscores.");
+
+            if (normalizedEmail.Length > 256 ||
+                !Regex.IsMatch(normalizedEmail, @"\A[^@\s]+@[^@\s]+\.[^@\s]+\z"))
                 return AuthResult.Failure("Please enter a valid email address.");
+
+            if (normalizedDisplayName.Length < 2 || normalizedDisplayName.Length > 100)
+                return AuthResult.Failure("Display name must be 2–100 characters.");
+
+            if (!Regex.IsMatch(plainTextPassword, @"\A(?=.*[A-Za-z])(?=.*\d).{8,128}\z"))
+                return AuthResult.Failure("Password must be 8–128 characters and include a letter and a number.");
 
             if (_users.IsUsernameTaken(normalizedUsername))
                 return AuthResult.Failure("That username is already taken.");
@@ -75,7 +87,23 @@ namespace RelayChat.Web.Services
                 IsSuspended  = false,
                 CreatedAt    = DateTime.UtcNow
             };
-            _users.Add(user);
+
+            try
+            {
+                _users.Add(user);
+            }
+            catch (DbUpdateException)
+            {
+                // Unique database indexes close the race between the checks above and insert.
+                if (_users.IsUsernameTaken(normalizedUsername))
+                    return AuthResult.Failure("That username is already taken.");
+
+                if (_users.IsEmailTaken(normalizedEmail))
+                    return AuthResult.Failure("An account with that email already exists.");
+
+                throw;
+            }
+
             return AuthResult.Success(user);
         }
 
@@ -84,7 +112,7 @@ namespace RelayChat.Web.Services
         {
             string[] palette = { "#5B5FEF", "#17BFB0", "#E4572E", "#9B51E0", "#F0A63E", "#EF4B5F" };
             string safeUser = username ?? string.Empty;
-            int idx = Math.Abs(safeUser.GetHashCode()) % palette.Length;
+            int idx = (int)((uint)safeUser.GetHashCode() % (uint)palette.Length);
             return palette[idx];
         }
     }

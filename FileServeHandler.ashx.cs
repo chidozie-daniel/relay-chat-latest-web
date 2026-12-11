@@ -1,8 +1,12 @@
 using System;
+using System.Data.Entity;
 using System.IO;
+using System.Linq;
 using System.Web;
 using System.Web.Security;
 using System.Web.SessionState;
+using RelayChat.Web.Data;
+using RelayChat.Web.Data.Repositories;
 
 namespace RelayChat.Web
 {
@@ -50,6 +54,13 @@ namespace RelayChat.Web
 
             if (ticket == null || ticket.Expired) { context.Response.StatusCode = 401; return; }
 
+            var user = new UserRepository().GetByUsernameOrEmail(ticket.Name);
+            if (user == null || user.IsSuspended)
+            {
+                context.Response.StatusCode = 403;
+                return;
+            }
+
             // ── Validate the requested file name ─────────────────────────
             string requested = context.Request.QueryString["f"] ?? "";
             // Strip any directory separators — block traversal entirely
@@ -61,24 +72,61 @@ namespace RelayChat.Web
             }
 
             string uploadDir = context.Server.MapPath("~/App_Data/Uploads");
-            string fullPath  = Path.Combine(uploadDir, requested);
-
+            string fullPath = Path.Combine(uploadDir, requested);
             if (!File.Exists(fullPath))
             {
                 context.Response.StatusCode = 404;
                 return;
             }
 
+            using (var db = new RelayChatDbContext())
+            {
+                var attachment = db.Attachments
+                    .Include(a => a.Message)
+                    .FirstOrDefault(a => a.StoragePath == requested);
+                if (attachment == null || attachment.Message == null || attachment.Message.IsDeleted)
+                {
+                    context.Response.StatusCode = 404;
+                    return;
+                }
+
+                var message = attachment.Message;
+                bool canAccess = false;
+                if (message.ConversationId.HasValue && !message.ChannelId.HasValue)
+                {
+                    canAccess = db.Conversations.Any(c =>
+                        c.ConversationId == message.ConversationId.Value &&
+                        (c.UserAId == user.UserId || c.UserBId == user.UserId));
+                }
+                else if (message.ChannelId.HasValue && !message.ConversationId.HasValue)
+                {
+                    canAccess = db.ChannelMembers.Any(cm =>
+                        cm.ChannelId == message.ChannelId.Value && cm.UserId == user.UserId);
+                }
+
+                if (!canAccess)
+                {
+                    context.Response.StatusCode = 404;
+                    return;
+                }
+            }
+
             string ext = Path.GetExtension(requested).ToLowerInvariant();
             string mime = MimeTypes.TryGetValue(ext, out string m) ? m : "application/octet-stream";
 
             // Inline for images/PDFs, attachment for everything else
-            bool inline = mime.StartsWith("image/") || mime == "application/pdf";
+            bool inline = (mime.StartsWith("image/") && ext != ".svg") || mime == "application/pdf";
+            string downloadName = Path.GetFileName(requested)
+                .Replace("\"", "_")
+                .Replace(";", "_")
+                .Replace("\r", "_")
+                .Replace("\n", "_");
 
             context.Response.ContentType = mime;
             context.Response.AddHeader("Content-Disposition",
-                (inline ? "inline" : "attachment") + $"; filename=\"{requested}\"");
-            context.Response.AddHeader("Cache-Control", "private, max-age=3600");
+                (inline ? "inline" : "attachment") + $"; filename=\"{downloadName}\"");
+            context.Response.AddHeader("X-Content-Type-Options", "nosniff");
+            context.Response.AddHeader("Cache-Control", "private, no-store");
             context.Response.TransmitFile(fullPath);
         }
     }

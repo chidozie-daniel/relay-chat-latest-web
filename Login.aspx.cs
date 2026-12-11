@@ -41,11 +41,9 @@ namespace RelayChat.Web
                 return;
             }
 
-            // Update online status
-            result.User.IsOnline  = true;
-            result.User.LastSeenAt = DateTime.UtcNow;
-            new Data.Repositories.UserRepository().Update(result.User);
-
+            Session["PresenceUserId"] = result.User.UserId;
+            new Data.Repositories.UserPresenceRepository().SetSessionStatus(
+                result.User.UserId, Session.SessionID, Request.UserHostAddress, true);
             bool persistent = chkRemember.Checked;
             FormsAuthentication.SetAuthCookie(result.User.Username, persistent);
 

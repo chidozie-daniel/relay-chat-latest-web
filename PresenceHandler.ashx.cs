@@ -12,9 +12,8 @@ namespace RelayChat.Web
     /// Lightweight JSON endpoint for two operations, both called by the client
     /// on a timer without triggering a full UpdatePanel postback:
     ///
-    ///   POST  action=heartbeat  — sets IsOnline=true, updates LastSeenAt,
-    ///                             upserts UserPresence.LastHeartbeat.
-    ///   POST  action=offline    — sets IsOnline=false.
+    ///   POST  action=heartbeat  — refreshes the current authenticated session.
+    ///   POST  action=offline    — legacy no-op; logout is handled server-side.
     ///   POST  action=typing     — stores a typing signal in Session
     ///                             (convoType + convoId so other users can poll).
     ///   GET   action=poll       — returns unread message counts and any active
@@ -55,16 +54,20 @@ namespace RelayChat.Web
                 return;
             }
 
+            ctx.Session["PresenceUserId"] = user.UserId;
             string action = (ctx.Request.Form["action"] ?? ctx.Request.QueryString["action"] ?? "").ToLower();
 
             switch (action)
             {
                 case "heartbeat":
-                    HandleHeartbeat(ctx, user, userRepo, online: true);
+                    new UserPresenceRepository().SetSessionStatus(
+                        user.UserId, ctx.Session.SessionID, ctx.Request.UserHostAddress, true);
+                    new UserPresenceRepository().RefreshExpiredSessions();
+                    ctx.Response.Write("{\"ok\":true}");
                     break;
 
                 case "offline":
-                    HandleHeartbeat(ctx, user, userRepo, online: false);
+                    ctx.Response.Write("{\"ok\":true}");
                     break;
 
                 case "typing":
@@ -83,32 +86,6 @@ namespace RelayChat.Web
         }
 
         // ── Heartbeat ────────────────────────────────────────────────────
-
-        private static void HandleHeartbeat(HttpContext ctx, Models.User user,
-            IUserRepository userRepo, bool online)
-        {
-            user.IsOnline  = online;
-            user.LastSeenAt = DateTime.UtcNow;
-            userRepo.Update(user);
-
-            // Upsert UserPresence row
-            using (var db = new RelayChatDbContext())
-            {
-                var presence = db.UserPresences.FirstOrDefault(p => p.UserId == user.UserId);
-                if (presence == null)
-                {
-                    presence = new Models.UserPresence { UserId = user.UserId };
-                    db.UserPresences.Add(presence);
-                }
-                presence.Status        = online ? "Online" : "Offline";
-                presence.LastHeartbeat = DateTime.UtcNow;
-                presence.UpdatedAt     = DateTime.UtcNow;
-                presence.IpAddress     = ctx.Request.UserHostAddress;
-                db.SaveChanges();
-            }
-
-            ctx.Response.Write("{\"ok\":true}");
-        }
 
         // ── Typing signal ─────────────────────────────────────────────────
         // We store typing signals in a simple in-process dictionary.
